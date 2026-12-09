@@ -1,406 +1,781 @@
-; ======================================================================
-; File   : src\brk_code.inc
-; Owner  : Jhaztene Monte
+; ============================================================================
+; src\brk_code.inc - Breakout Game Code (Prefix: BRK_)
+; Owner  : Jhaztene Monte (adapted to ArcadeNiBossTroy ENG_/BRK_ contract)
 ; Branch : breakout
-; Breakout: entry point is  breakout  (CALLed from the menu). Paddle, ball bounce, coloured bricks, lives, win/lose.
-; ======================================================================
+; ============================================================================
+; Contract:
+;   - Entry point: BRK_Play (called by MNU_Run)
+;   - Resets all internal state on every call (replay-safe)
+;   - Supports A/D or Left/Right arrows, SPACE/W launch, P pause, ESC quit
+;   - Preserves all modified registers except AX; returns final score in AX
+;   - Pure 8086 compatible with both MASM and TASM (1-pass safe ordering)
+; ============================================================================
 
+; ----------------------------------------------------------------------------
+; BRK_DrawBrick
+;   Draws or erases one 4-char colored brick.
+;   Input:  BL = brick col (0..14), BH = brick row (0..4)
+;           CL = 1 to draw, 0 to erase
+; ----------------------------------------------------------------------------
+BRK_DrawBrick PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
 
-breakout:
-    call cls
-    TXT 2,0,0Dh,m_break
-    TXT 15,0,07h,m_score
-    TXT 28,0,07h,m_lives
-    TXT 38,0,07h,m_hi
-    NUM 41,0,0Fh,hi_b
-    TXT 50,0,08h,m_help2
-    mov bl,9
-    mov bh,1
-    mov cl,62
-    mov ch,24
-    mov dl,09h
-    call box
-    mov word ptr [bscore],0
-    mov byte ptr [blives],3
-    mov byte ptr [bdelay],2
-    mov byte ptr [bpx],31
-    mov byte ptr [blevel],1
-    mov byte ptr [bbx],0
-    mov byte ptr [bby],0
-    call mkbricks
-    call brhud
-    call brreset
-@@loop:
-    call waitframe
-@@keys:
-    call getkey
-    or al,al
-    jz @@nokey
-    call brkey
-    jc @@quit
-    jmp @@keys
-@@nokey:
-    cmp byte ptr [bserve],0
-    je @@play
-    call brserve
-    jmp @@loop
-@@play:
-    inc byte ptr [bcnt]
-    mov al,[bcnt]
-    cmp al,[bdelay]
-    jb @@loop
-    mov byte ptr [bcnt],0
-    call brmove
-    or al,al
-    jz @@chkclear
-    call brlost
-    or al,al
-    jz @@loop
-    mov ax,[bscore]
-    mov si,offset hi_b
-    call endgame
-    ret
-@@chkclear:
-    cmp word ptr [bleft],0
-    jne @@loop
-    call brlevel
-    jmp @@loop
-@@quit:
-    mov ax,[bscore]
-    mov si,offset hi_b
-    call uphi
-    ret
+    ; Look up row color from BRK_Attr[BH]
+    XOR AH, AH
+    MOV AL, BH
+    MOV SI, AX
+    MOV CH, BRK_Attr[SI]        ; CH = brick color attribute
 
-; brkey : AL = key.  CF set on Esc.
-brkey:
-    cmp al,27
-    je @@esc
-    cmp al,'p'
-    je @@pause
-    cmp al,'a'
-    je @@left
-    cmp al,'d'
-    je @@right
-    cmp al,' '
-    je @@go
-    cmp al,'w'
-    je @@go
-    clc
-    ret
-@@left:
-    mov al,[bpx]
-    sub al,4
-    cmp al,10
-    jae @@sl
-    mov al,10
-@@sl:
-    mov [bpx],al
-    call drawpaddle
-    clc
-    ret
-@@right:
-    mov al,[bpx]
-    add al,4
-    cmp al,61
-    jbe @@sr
-    mov al,61
-@@sr:
-    mov [bpx],al
-    call drawpaddle
-    clc
-    ret
-@@go:
-    cmp byte ptr [bserve],0
-    je @@no
-    mov byte ptr [bserve],0
-    mov bl,2
-    call ENG_RandRange
-    shl al,1
-    dec al                      ; -1 or +1
-    mov [bdx],al
-    mov byte ptr [bdy],0FFh         ; up
-@@no:
-    clc
-    ret
-@@pause:
-    call dopause
-    clc
-    ret
-@@esc:
-    stc
-    ret
+    ; Screen X = BL * 4 + 10
+    MOV AL, BL
+    SHL AL, 1
+    SHL AL, 1
+    ADD AL, 10
+    MOV DL, AL
 
-; brmove : move the ball one step.  AL = 1 if the ball was lost.
-brmove:
-    mov bl,[bbx]
-    mov bh,[bby]
-    mov ax,0720h
-    call putc                   ; erase old ball
-    mov al,[bbx]
-    add al,[bdx]
-    mov [bnx],al
-    mov al,[bby]
-    add al,[bdy]
-    mov [bny],al
-    call brwalls
-    call brbricks
-    or al,al
-    jnz @@stay
-    call brpaddle
-    or al,al
-    jnz @@lost
-    mov al,[bnx]
-    mov [bbx],al
-    mov al,[bny]
-    mov [bby],al
-@@stay:
-    mov bl,[bbx]
-    mov bh,[bby]
-    mov ax,00F07h
-    call putc
-    xor al,al
-    ret
-@@lost:
-    mov al,1
-    ret
+    ; Screen Y = BH + 3
+    MOV AL, BH
+    ADD AL, 3
+    MOV DH, AL
 
-; brwalls : bounce the new position off the left / right / top walls
-brwalls:
-    mov al,[bnx]
-    cmp al,10
-    jae @@r
-    mov ah,20
-    sub ah,al
-    mov [bnx],ah
-    neg byte ptr [bdx]
-    jmp @@t
-@@r: cmp al,69
-    jbe @@t
-    mov ah,138
-    sub ah,al
-    mov [bnx],ah
-    neg byte ptr [bdx]
-@@t: cmp byte ptr [bny],2
-    jae @@d
-    mov byte ptr [bny],2
-    mov byte ptr [bdy],1
-@@d: ret
+    CMP CL, 0
+    JE BRK_DB_Erase
 
-; brbricks : AL = 1 if the new position hit a brick (brick is removed)
-brbricks:
-    mov al,[bny]
-    cmp al,3
-    jb @@no
-    cmp al,7
-    ja @@no
-    sub al,3
-    mov ch,al                   ; row
-    mov al,[bnx]
-    sub al,10
-    shr al,2
-    mov cl,al                   ; column
-    mov al,ch
-    mov bl,15
-    mul bl
-    xor bh,bh
-    mov bl,cl
-    add ax,bx
-    mov si,ax
-    cmp byte ptr [bricks+si],0
-    je @@no
-    mov byte ptr [bricks+si],0
-    dec word ptr [bleft]
-    add word ptr [bscore],10
-    mov bl,cl
-    mov bh,ch
-    xor cl,cl
-    call drawbrick
-    neg byte ptr [bdy]
-    call brhud
-    mov al,1
-    ret
-@@no:
-    xor al,al
-    ret
+    ; Draw 4-char brick: 0DEh 0DBh 0DBh 0DDh
+    MOV BL, CH
+    MOV AL, 0DEh
+    CALL ENG_PutChar
+    INC DL
+    MOV AL, 0DBh
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
+    INC DL
+    MOV AL, 0DDh
+    CALL ENG_PutChar
+    JMP BRK_DB_Done
 
-; brpaddle : handle the paddle row.  AL = 1 if the ball is lost.
-brpaddle:
-    mov al,[bny]
-    cmp al,22
-    jb @@ok
-    jne @@lost
-    cmp byte ptr [bdy],0
-    jl @@ok
-    mov al,[bnx]
-    sub al,[bpx]
-    inc al
-    cmp al,10
-    ja @@lost
-    or al,al
-    jnz @@c1
-    mov al,1
-@@c1:
-    cmp al,10
-    jne @@c2
-    mov al,9
-@@c2:
-    dec al                      ; AL = hit offset 0..8
-    xor ah,ah
-    mov si,ax
-    mov al,[bdxtab+si]
-    or al,al
-    jnz @@set
-    mov al,1
-    cmp byte ptr [bdx],0
-    jge @@set
-    mov al,0FFh
-@@set:
-    mov [bdx],al
-    mov byte ptr [bdy],0FFh
-    mov byte ptr [bny],21
-@@ok:
-    xor al,al
-    ret
-@@lost:
-    mov al,1
-    ret
+BRK_DB_Erase:
+    MOV BL, ENG_COL_NORM
+    MOV AL, ' '
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
 
-; brlost : lose a life.  AL = 1 if the game is over.
-brlost:
-    dec byte ptr [blives]
-    call brhud
-    cmp byte ptr [blives],0
-    je @@over
-    call brreset
-    xor al,al
-    ret
-@@over:
-    mov al,1
-    ret
+BRK_DB_Done:
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+BRK_DrawBrick ENDP
 
-; brlevel : all bricks gone -> new wall, bonus
-brlevel:
-    add word ptr [bscore],100
-    inc byte ptr [blevel]
-    cmp byte ptr [blevel],4
-    jb @@k
-    mov byte ptr [bdelay],1
-@@k: call mkbricks
-    call brhud
-    call brreset
-    ret
+; ----------------------------------------------------------------------------
+; BRK_MkBricks
+;   Initializes and draws all 75 bricks (5 rows x 15 cols).
+; ----------------------------------------------------------------------------
+BRK_MkBricks PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH SI
 
-brreset:
-    mov byte ptr [bserve],1
-    mov byte ptr [bcnt],0
-    call drawpaddle
-    call brserve
-    ret
+    MOV BRK_Left, 75
+    XOR BH, BH                  ; Row 0..4
 
-; brserve : park the ball on top of the paddle
-brserve:
-    mov bl,[bbx]
-    mov bh,[bby]
-    mov ax,0720h
-    call putc
-    mov al,[bpx]
-    add al,4
-    mov [bbx],al
-    mov byte ptr [bby],21
-    mov bl,al
-    mov bh,21
-    mov ax,00F07h
-    call putc
-    ret
+BRK_MB_Row:
+    XOR BL, BL                  ; Col 0..14
+BRK_MB_Col:
+    MOV AL, BH
+    MOV CL, 15
+    MUL CL
+    XOR CH, CH
+    MOV CL, BL
+    ADD AX, CX
+    MOV SI, AX
+    MOV BYTE PTR BRK_Bricks[SI], 1
 
-brhud:
-    NUM 21,0,0Fh,bscore
-    mov al,[blives]
-    add al,'0'
-    mov ah,0Eh
-    mov bl,34
-    mov bh,0
-    call putc
-    ret
+    MOV CL, 1
+    CALL BRK_DrawBrick
 
-drawpaddle:
-    pusha
-    mov bh,22
-    mov bl,10
-    mov ax,0720h
-    mov cx,60
-@@c: call putc
-    inc bl
-    loop @@c
-    mov bl,[bpx]
-    mov ax,00BDBh
-    mov cx,9
-@@p: call putc
-    inc bl
-    loop @@p
-    popa
-    ret
+    INC BL
+    CMP BL, 15
+    JB BRK_MB_Col
 
-mkbricks:
-    mov word ptr [bleft],75
-    xor bh,bh
-@@r: xor bl,bl
-@@c: mov al,bh
-    mov cl,15
-    mul cl
-    xor ch,ch
-    mov cl,bl
-    add ax,cx
-    mov si,ax
-    mov byte ptr [bricks+si],1
-    mov cl,1
-    call drawbrick
-    inc bl
-    cmp bl,15
-    jb @@c
-    inc bh
-    cmp bh,5
-    jb @@r
-    ret
+    INC BH
+    CMP BH, 5
+    JB BRK_MB_Row
 
-; drawbrick : BL=column 0..14, BH=row 0..4, CL=1 draw / 0 erase
-drawbrick:
-    pusha
-    xor ax,ax
-    mov al,bh
-    mov si,ax
-    mov ch,[battr+si]
-    mov al,bl
-    shl al,2
-    add al,10
-    mov dl,al
-    mov al,bh
-    add al,3
-    mov dh,al
-    mov bx,dx
-    or cl,cl
-    jz @@erase
-    mov ah,ch
-    mov al,0DEh
-    call putc
-    inc bl
-    mov al,0DBh
-    call putc
-    inc bl
-    call putc
-    inc bl
-    mov al,0DDh
-    call putc
-    jmp @@out
-@@erase:
-    mov ax,0720h
-    call putc
-    inc bl
-    call putc
-    inc bl
-    call putc
-    inc bl
-    call putc
-@@out:
-    popa
-    ret
+    POP SI
+    POP CX
+    POP BX
+    POP AX
+    RET
+BRK_MkBricks ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_DrawPaddle
+;   Clears paddle row (Y=22, X=10..69) and draws 9-char cyan paddle at BRK_Px.
+; ----------------------------------------------------------------------------
+BRK_DrawPaddle PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+
+    ; Clear entire paddle track
+    MOV DL, 10
+    MOV DH, 22
+    MOV CL, 60
+    MOV CH, 1
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_FillRect
+
+    ; Draw 9-char bright cyan paddle
+    MOV DL, BRK_Px
+    MOV DH, 22
+    MOV CL, 9
+    MOV CH, 1
+    MOV AL, ENG_CH_BLOCK
+    MOV BL, ENG_COL_CYAN
+    CALL ENG_FillRect
+
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+BRK_DrawPaddle ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Hud
+;   Updates score, lives, and session high score on top HUD bar (row 0).
+; ----------------------------------------------------------------------------
+BRK_Hud PROC
+    PUSH AX
+    PUSH BX
+    PUSH DX
+
+    ; Update local Breakout high score if beaten
+    MOV AX, BRK_Score
+    CMP AX, BRK_HiScore
+    JBE BRK_HD_Draw
+    MOV BRK_HiScore, AX
+
+BRK_HD_Draw:
+    MOV AX, BRK_Score
+    MOV DL, 18
+    MOV DH, 0
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    MOV AL, BRK_Lives
+    ADD AL, '0'
+    MOV DL, 31
+    MOV DH, 0
+    MOV BL, ENG_COL_YEL
+    CALL ENG_PutChar
+
+    MOV AX, BRK_HiScore
+    MOV DL, 37
+    MOV DH, 0
+    MOV BL, ENG_COL_GREEN
+    CALL ENG_PrintNum
+
+    POP DX
+    POP BX
+    POP AX
+    RET
+BRK_Hud ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_ServeBall
+;   Parks the ball centered on top of the paddle before launch.
+; ----------------------------------------------------------------------------
+BRK_ServeBall PROC
+    PUSH AX
+    PUSH BX
+    PUSH DX
+
+    ; Erase previous ball only if already placed on arena
+    CMP BRK_By, 0
+    JE BRK_SB_Place
+    MOV DL, BRK_Bx
+    MOV DH, BRK_By
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_PutChar
+
+BRK_SB_Place:
+    MOV AL, BRK_Px
+    ADD AL, 4
+    MOV BRK_Bx, AL
+    MOV BRK_By, 21
+
+    MOV DL, AL
+    MOV DH, 21
+    MOV AL, 07h                 ; Centered dot/ball glyph
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PutChar
+
+    POP DX
+    POP BX
+    POP AX
+    RET
+BRK_ServeBall ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Reset
+;   Resets serve state, redraws paddle, and places ball on paddle.
+; ----------------------------------------------------------------------------
+BRK_Reset PROC
+    MOV BRK_Serve, 1
+    MOV BRK_Cnt, 0
+    CALL BRK_DrawPaddle
+    CALL BRK_ServeBall
+    RET
+BRK_Reset ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_DoPause
+;   Displays blinking PAUSED banner on row 12 until user presses any key.
+; ----------------------------------------------------------------------------
+BRK_DoPause PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    MOV DL, 28
+    MOV DH, 12
+    MOV BL, ENG_COL_BLYEL
+    MOV SI, OFFSET BRK_TxtPaused
+    CALL ENG_DrawText
+
+    CALL ENG_FlushKeys
+    CALL ENG_WaitKey
+
+    ; Erase pause banner
+    MOV DL, 28
+    MOV DH, 12
+    MOV CL, 24
+    MOV CH, 1
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_FillRect
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+BRK_DoPause ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Walls
+;   Bounces candidate position (BRK_Nx, BRK_Ny) off left/right/top walls.
+; ----------------------------------------------------------------------------
+BRK_Walls PROC
+    PUSH AX
+    PUSH CX
+
+    MOV AL, BRK_Nx
+    CMP AL, 10
+    JAE BRK_WL_Right
+    MOV AH, 20
+    SUB AH, AL
+    MOV BRK_Nx, AH
+    NEG BYTE PTR BRK_Dx
+    JMP BRK_WL_Top
+
+BRK_WL_Right:
+    CMP AL, 69
+    JBE BRK_WL_Top
+    MOV AH, 138
+    SUB AH, AL
+    MOV BRK_Nx, AH
+    NEG BYTE PTR BRK_Dx
+
+BRK_WL_Top:
+    CMP BRK_Ny, 2
+    JAE BRK_WL_Done
+    MOV BRK_Ny, 2
+    MOV BRK_Dy, 1
+
+BRK_WL_Done:
+    POP CX
+    POP AX
+    RET
+BRK_Walls ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_HitBricks
+;   Checks if (BRK_Nx, BRK_Ny) hits a live brick; removes it & updates score.
+;   Output: AL = 1 if brick hit, 0 otherwise
+; ----------------------------------------------------------------------------
+BRK_HitBricks PROC
+    PUSH BX
+    PUSH CX
+    PUSH SI
+
+    MOV AL, BRK_Ny
+    CMP AL, 3
+    JB BRK_HB_None
+    CMP AL, 7
+    JA BRK_HB_None
+
+    SUB AL, 3
+    MOV CH, AL                  ; Brick row 0..4
+
+    MOV AL, BRK_Nx
+    SUB AL, 10
+    SHR AL, 1
+    SHR AL, 1                   ; Brick col = (Nx - 10) / 4
+    MOV CL, AL
+
+    MOV AL, CH
+    MOV BL, 15
+    MUL BL
+    XOR BH, BH
+    MOV BL, CL
+    ADD AX, BX
+    MOV SI, AX
+
+    CMP BYTE PTR BRK_Bricks[SI], 0
+    JE BRK_HB_None
+
+    ; Destroy brick, award +10 points, bounce vertically
+    MOV BYTE PTR BRK_Bricks[SI], 0
+    DEC BRK_Left
+    ADD BRK_Score, 10
+
+    MOV BL, CL
+    MOV BH, CH
+    XOR CL, CL                  ; CL = 0 -> erase
+    CALL BRK_DrawBrick
+
+    NEG BYTE PTR BRK_Dy
+    CALL BRK_Hud
+
+    MOV AX, 1400
+    MOV CX, 15
+    CALL ENG_Beep
+
+    MOV AL, 1
+    JMP BRK_HB_Done
+
+BRK_HB_None:
+    XOR AL, AL
+
+BRK_HB_Done:
+    POP SI
+    POP CX
+    POP BX
+    RET
+BRK_HitBricks ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_HitPaddle
+;   Handles paddle collision on row 22.
+;   Output: AL = 1 if ball missed paddle (lost), 0 otherwise
+; ----------------------------------------------------------------------------
+BRK_HitPaddle PROC
+    PUSH CX
+    PUSH SI
+
+    MOV AL, BRK_Ny
+    CMP AL, 22
+    JB BRK_HP_Ok
+    JNE BRK_HP_Lost
+
+    CMP BYTE PTR BRK_Dy, 0
+    JL BRK_HP_Ok
+
+    MOV AL, BRK_Nx
+    SUB AL, BRK_Px
+    INC AL
+    CMP AL, 10
+    JA BRK_HP_Lost
+
+    CMP AL, 0
+    JNE BRK_HP_ChkR
+    MOV AL, 1
+BRK_HP_ChkR:
+    CMP AL, 10
+    JNE BRK_HP_Lookup
+    MOV AL, 9
+
+BRK_HP_Lookup:
+    DEC AL                      ; Hit offset 0..8
+    XOR AH, AH
+    MOV SI, AX
+    MOV AL, BRK_DxTab[SI]
+    CMP AL, 0
+    JNE BRK_HP_SetDx
+    MOV AL, 1
+    CMP BYTE PTR BRK_Dx, 0
+    JGE BRK_HP_SetDx
+    MOV AL, 0FFh
+
+BRK_HP_SetDx:
+    MOV BRK_Dx, AL
+    MOV BRK_Dy, 0FFh
+    MOV BRK_Ny, 21
+
+    MOV AX, 2200
+    MOV CX, 15
+    CALL ENG_Beep
+
+BRK_HP_Ok:
+    XOR AL, AL
+    JMP BRK_HP_Done
+
+BRK_HP_Lost:
+    MOV AL, 1
+
+BRK_HP_Done:
+    POP SI
+    POP CX
+    RET
+BRK_HitPaddle ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Move
+;   Advances ball by one step.
+;   Output: AL = 1 if ball was lost below paddle, 0 otherwise
+; ----------------------------------------------------------------------------
+BRK_Move PROC
+    PUSH BX
+    PUSH DX
+
+    ; Erase old ball
+    MOV DL, BRK_Bx
+    MOV DH, BRK_By
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_PutChar
+
+    ; Candidate next position
+    MOV AL, BRK_Bx
+    ADD AL, BRK_Dx
+    MOV BRK_Nx, AL
+
+    MOV AL, BRK_By
+    ADD AL, BRK_Dy
+    MOV BRK_Ny, AL
+
+    CALL BRK_Walls
+    CALL BRK_HitBricks
+    CMP AL, 0
+    JNE BRK_MV_Draw
+
+    CALL BRK_HitPaddle
+    CMP AL, 0
+    JNE BRK_MV_Lost
+
+    MOV AL, BRK_Nx
+    MOV BRK_Bx, AL
+    MOV AL, BRK_Ny
+    MOV BRK_By, AL
+
+BRK_MV_Draw:
+    MOV DL, BRK_Bx
+    MOV DH, BRK_By
+    MOV AL, 07h
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PutChar
+    XOR AL, AL
+    JMP BRK_MV_Done
+
+BRK_MV_Lost:
+    MOV AL, 1
+
+BRK_MV_Done:
+    POP DX
+    POP BX
+    RET
+BRK_Move ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_LostLife
+;   Decrements lives; returns AL = 1 if no lives left (game over), else 0.
+; ----------------------------------------------------------------------------
+BRK_LostLife PROC
+    PUSH CX
+
+    DEC BRK_Lives
+    CALL BRK_Hud
+
+    MOV AX, 3800
+    MOV CX, 80
+    CALL ENG_Beep
+
+    CMP BRK_Lives, 0
+    JE BRK_LL_Over
+
+    CALL BRK_Reset
+    XOR AL, AL
+    JMP BRK_LL_Done
+
+BRK_LL_Over:
+    MOV AL, 1
+
+BRK_LL_Done:
+    POP CX
+    RET
+BRK_LostLife ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_NextLevel
+;   Awards +100 clear bonus, speeds up at level 4, and rebuilds all 75 bricks.
+; ----------------------------------------------------------------------------
+BRK_NextLevel PROC
+    PUSH AX
+    PUSH CX
+
+    ADD BRK_Score, 100
+    INC BRK_Level
+    CMP BRK_Level, 4
+    JB BRK_NL_Build
+    MOV BRK_Delay, 1
+
+BRK_NL_Build:
+    MOV AX, 1200
+    MOV CX, 60
+    CALL ENG_Beep
+
+    CALL BRK_MkBricks
+    CALL BRK_Hud
+    CALL BRK_Reset
+
+    POP CX
+    POP AX
+    RET
+BRK_NextLevel ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Key
+;   Handles one keystroke from ENG_GetKey (AH = scan code, AL = ASCII).
+;   Output: CF = 1 if ESC pressed (quit), CF = 0 otherwise
+; ----------------------------------------------------------------------------
+BRK_Key PROC
+    PUSH AX
+
+    CMP AL, ENG_KEY_ESC
+    JNE BRK_KY_ChkP
+    STC
+    JMP BRK_KY_Done
+
+BRK_KY_ChkP:
+    CMP AL, 'p'
+    JNE BRK_KY_ChkPU
+    JMP BRK_KY_Pause
+BRK_KY_ChkPU:
+    CMP AL, 'P'
+    JNE BRK_KY_ChkL
+    JMP BRK_KY_Pause
+
+BRK_KY_ChkL:
+
+    CMP AH, ENG_SCAN_LEFT
+    JE BRK_KY_Left
+    CMP AL, 'a'
+    JE BRK_KY_Left
+    CMP AL, 'A'
+    JE BRK_KY_Left
+
+    CMP AH, ENG_SCAN_RGHT
+    JE BRK_KY_Right
+    CMP AL, 'd'
+    JE BRK_KY_Right
+    CMP AL, 'D'
+    JE BRK_KY_Right
+
+    CMP AL, ENG_KEY_SPACE
+    JE BRK_KY_Launch
+    CMP AL, 'w'
+    JE BRK_KY_Launch
+    CMP AL, 'W'
+    JE BRK_KY_Launch
+    CMP AH, ENG_SCAN_UP
+    JE BRK_KY_Launch
+
+    CLC
+    JMP BRK_KY_Done
+
+BRK_KY_Left:
+    MOV AL, BRK_Px
+    SUB AL, 4
+    CMP AL, 10
+    JAE BRK_KY_SetL
+    MOV AL, 10
+BRK_KY_SetL:
+    MOV BRK_Px, AL
+    CALL BRK_DrawPaddle
+    CLC
+    JMP BRK_KY_Done
+
+BRK_KY_Right:
+    MOV AL, BRK_Px
+    ADD AL, 4
+    CMP AL, 61
+    JBE BRK_KY_SetR
+    MOV AL, 61
+BRK_KY_SetR:
+    MOV BRK_Px, AL
+    CALL BRK_DrawPaddle
+    CLC
+    JMP BRK_KY_Done
+
+BRK_KY_Launch:
+    CMP BRK_Serve, 0
+    JE BRK_KY_NoLaunch
+    MOV BRK_Serve, 0
+    MOV AX, 2
+    CALL ENG_RandRange          ; AX = 0 or 1
+    SHL AL, 1
+    DEC AL                      ; AL = -1 or +1
+    MOV BRK_Dx, AL
+    MOV BRK_Dy, 0FFh            ; Launch upward
+BRK_KY_NoLaunch:
+    CLC
+    JMP BRK_KY_Done
+
+BRK_KY_Pause:
+    CALL BRK_DoPause
+    CLC
+
+BRK_KY_Done:
+    POP AX
+    RET
+BRK_Key ENDP
+
+; ----------------------------------------------------------------------------
+; BRK_Play
+;   Main Breakout entry point (called by MNU_Run).
+;   Returns final unsigned 16-bit score in AX.
+; ----------------------------------------------------------------------------
+BRK_Play PROC
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    ; 1. Clear screen & draw HUD header (row 0)
+    MOV BH, ENG_COL_NORM
+    CALL ENG_ClearScreen
+
+    MOV DL, 2
+    MOV DH, 0
+    MOV BL, ENG_COL_MAG
+    MOV SI, OFFSET BRK_TxtTitle
+    CALL ENG_DrawText
+
+    MOV DL, 12
+    MOV DH, 0
+    MOV BL, ENG_COL_NORM
+    MOV SI, OFFSET BRK_TxtScore
+    CALL ENG_DrawText
+
+    MOV DL, 25
+    MOV DH, 0
+    MOV BL, ENG_COL_NORM
+    MOV SI, OFFSET BRK_TxtLives
+    CALL ENG_DrawText
+
+    MOV DL, 34
+    MOV DH, 0
+    MOV BL, ENG_COL_NORM
+    MOV SI, OFFSET BRK_TxtHi
+    CALL ENG_DrawText
+
+    MOV DL, 48
+    MOV DH, 0
+    MOV BL, ENG_COL_DARK
+    MOV SI, OFFSET BRK_TxtHelp
+    CALL ENG_DrawText
+
+    ; 2. Draw arena border (cols 9..70, rows 1..24)
+    MOV DL, 9
+    MOV DH, 1
+    MOV CL, 62
+    MOV CH, 24
+    MOV BL, ENG_COL_BLUE
+    CALL ENG_DrawBox
+
+    ; 3. Reset all internal Breakout game state
+    MOV BRK_Score, 0
+    MOV BRK_Lives, 3
+    MOV BRK_Delay, 2
+    MOV BRK_Px, 31
+    MOV BRK_Level, 1
+    MOV BRK_Bx, 0
+    MOV BRK_By, 0
+
+    CALL BRK_MkBricks
+    CALL BRK_Hud
+    CALL BRK_Reset
+    CALL ENG_FlushKeys
+
+    ; 4. Main game loop (~30 FPS frame pacing)
+BRK_Loop:
+    MOV AX, 33
+    CALL ENG_Delay
+
+BRK_PollKeys:
+    CALL ENG_GetKey
+    CMP AX, 0
+    JE BRK_NoMoreKeys
+    CALL BRK_Key
+    JC BRK_Exit
+    JMP BRK_PollKeys
+
+BRK_NoMoreKeys:
+    CMP BRK_Serve, 0
+    JE BRK_Playing
+    CALL BRK_ServeBall
+    JMP BRK_Loop
+
+BRK_Playing:
+    INC BRK_Cnt
+    MOV AL, BRK_Cnt
+    CMP AL, BRK_Delay
+    JB BRK_Loop
+    MOV BRK_Cnt, 0
+
+    CALL BRK_Move
+    CMP AL, 0
+    JE BRK_ChkClear
+
+    CALL BRK_LostLife
+    CMP AL, 0
+    JE BRK_Loop
+    JMP BRK_Exit
+
+BRK_ChkClear:
+    CMP BRK_Left, 0
+    JNE BRK_Loop
+    CALL BRK_NextLevel
+    JMP BRK_Loop
+
+BRK_Exit:
+    MOV AX, BRK_Score           ; Return final score in AX
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    RET
+BRK_Play ENDP
