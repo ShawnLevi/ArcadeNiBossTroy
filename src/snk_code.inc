@@ -56,6 +56,13 @@ SNK_MoveSnake PROC
     ; 1. Erase the tail (last segment)
     MOV SI, SNK_Len
     DEC SI                      ; SI = index of last segment
+        MOV AL, SNK_BodyX[SI]
+    CMP AL, SNK_BodyX[SI-1]
+    JNE SNK_MS_Erase
+    MOV AL, SNK_BodyY[SI]
+    CMP AL, SNK_BodyY[SI-1]
+    JE SNK_MS_Shift             ; just grew: skip erasing tail
+SNK_MS_Erase:
     MOV DL, SNK_BodyX[SI]
     MOV DH, SNK_BodyY[SI]
     MOV AL, ' '
@@ -169,6 +176,111 @@ SNK_HK_Right:
 SNK_HK_Done:
     RET
 SNK_HandleKey ENDP
+
+; ----------------------------------------------------------------------------
+; SNK_SpawnFood
+;   Picks random (SNK_FoodX, SNK_FoodY) inside arena (X: 1..78, Y: 2..23)
+;   that does not overlap the snake, and draws it in red.
+; ----------------------------------------------------------------------------
+SNK_SpawnFood PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+SNK_SF_Try:
+    MOV AX, 78                  ; 0..77 -> +1 = 1..78
+    CALL ENG_RandRange
+    INC AL
+    MOV SNK_FoodX, AL
+
+    MOV AX, 22                  ; 0..21 -> +2 = 2..23
+    CALL ENG_RandRange
+    ADD AL, 2
+    MOV SNK_FoodY, AL
+
+    ; Make sure food isn't on the snake
+    MOV CX, SNK_Len
+    XOR SI, SI
+SNK_SF_Check:
+    MOV AL, SNK_BodyX[SI]
+    CMP AL, SNK_FoodX
+    JNE SNK_SF_Next
+    MOV AL, SNK_BodyY[SI]
+    CMP AL, SNK_FoodY
+    JE SNK_SF_Try               ; overlap -> try again
+SNK_SF_Next:
+    INC SI
+    LOOP SNK_SF_Check
+
+    ; Draw food
+    MOV DL, SNK_FoodX
+    MOV DH, SNK_FoodY
+    MOV AL, ENG_CH_SQ
+    MOV BL, ENG_COL_RED
+    CALL ENG_PutChar
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+SNK_SpawnFood ENDP
+
+; ----------------------------------------------------------------------------
+; SNK_CheckFood
+;   If head == food: +10 score, beep, grow snake, spawn new food.
+; ----------------------------------------------------------------------------
+SNK_CheckFood PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    MOV AL, SNK_BodyX
+    CMP AL, SNK_FoodX
+    JNE SNK_CF_Done
+    MOV AL, SNK_BodyY
+    CMP AL, SNK_FoodY
+    JNE SNK_CF_Done
+
+    ; Add +10 score & redraw HUD
+    ADD SNK_Score, 10
+    MOV AX, SNK_Score
+    MOV DL, 9
+    MOV DH, 0
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    ; Beep!
+    MOV AX, 1600
+    MOV CX, 20
+    CALL ENG_Beep
+
+    ; Grow snake (duplicate tail; SNK_MoveSnake will skip erasing it)
+    MOV SI, SNK_Len
+    CMP SI, SNK_MAXLEN
+    JAE SNK_CF_Spawn
+    MOV AL, SNK_BodyX[SI-1]
+    MOV SNK_BodyX[SI], AL
+    MOV AL, SNK_BodyY[SI-1]
+    MOV SNK_BodyY[SI], AL
+    INC SNK_Len
+
+SNK_CF_Spawn:
+    CALL SNK_SpawnFood
+
+SNK_CF_Done:
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+SNK_CheckFood ENDP
 ; ----------------------------------------------------------------------------
 ; SNK_Play - main Snake entry point
 ; ----------------------------------------------------------------------------
@@ -226,6 +338,7 @@ SNK_Play PROC
 
     ; Draw the snake
     CALL SNK_DrawSnake
+    CALL SNK_SpawnFood
 
     CALL ENG_FlushKeys
 
@@ -241,6 +354,7 @@ SNK_Loop:
     
 SNK_Tick:
     CALL SNK_MoveSnake
+    CALL SNK_CheckFood
     MOV AX, SNK_Speed
     CALL ENG_Delay
     JMP SNK_Loop
