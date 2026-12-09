@@ -34,3 +34,11 @@ SNK_Msg1        DB 'Member 2 branch: snake', 0
 SNK_Msg2        DB 'Press [SPACE] to add +10 test score', 0
 SNK_Msg3        DB 'Press [ESC]   to end game & return to Menu', 0
 SNK_ScoreLbl    DB 'SCORE: ', 0
+; ---- Easter Egg Jumpscare (at 20 foods / 200 pts) ----
+SNK_Scare1      DB '      .-------.      ', 0
+SNK_Scare2      DB '     /  _   _  \     ', 0
+SNK_Scare3      DB '    |  (o) (o)  |    ', 0
+SNK_Scare4      DB '    |     ^     |    ', 0
+SNK_Scare5      DB '     \  |||||  /     ', 0
+SNK_Scare6      DB '      `-------`      ', 0
+SNK_Scare7      DB '   B O O O O ! ! !   ', 0

@@ -269,7 +269,9 @@ SNK_CheckFood PROC
     MOV AL, SNK_BodyY[SI-1]
     MOV SNK_BodyY[SI], AL
     INC SNK_Len
-
+    CMP SNK_Score, 30
+    JNE SNK_CF_Spawn
+    CALL SNK_Jumpscare
 SNK_CF_Spawn:
     CALL SNK_SpawnFood
 
@@ -340,6 +342,115 @@ SNK_CC_Done:
     POP BX
     RET
 SNK_CheckCollision ENDP
+; ----------------------------------------------------------------------------
+; SNK_Jumpscare
+;   Easter egg at 20 foods (200 pts): flashes screen, draws blinking skull,
+;   plays spooky tones, then redraws the game arena so play continues.
+; ----------------------------------------------------------------------------
+SNK_Jumpscare PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    ; Flash red -> black -> red
+    MOV BH, 4Ch
+    CALL ENG_ClearScreen
+    MOV AX, 500
+    MOV CX, 70
+    CALL ENG_Beep
+
+    MOV BH, ENG_COL_NORM
+    CALL ENG_ClearScreen
+    MOV AX, 300
+    MOV CX, 70
+    CALL ENG_Beep
+
+    MOV BH, 4Ch
+    CALL ENG_ClearScreen
+    MOV AX, 200
+    MOV CX, 90
+    CALL ENG_Beep
+
+    ; Draw skull in blinking red on black
+    MOV BH, ENG_COL_NORM
+    CALL ENG_ClearScreen
+
+    MOV BL, ENG_COL_BLRED
+    MOV DL, 29
+    MOV DH, 7
+    MOV SI, OFFSET SNK_Scare1
+    CALL ENG_DrawText
+    INC DH
+    MOV SI, OFFSET SNK_Scare2
+    CALL ENG_DrawText
+    INC DH
+    MOV SI, OFFSET SNK_Scare3
+    CALL ENG_DrawText
+    INC DH
+    MOV SI, OFFSET SNK_Scare4
+    CALL ENG_DrawText
+    INC DH
+    MOV SI, OFFSET SNK_Scare5
+    CALL ENG_DrawText
+    INC DH
+    MOV SI, OFFSET SNK_Scare6
+    CALL ENG_DrawText
+    ADD DH, 2
+    MOV BL, ENG_COL_BLYEL
+    MOV SI, OFFSET SNK_Scare7
+    CALL ENG_DrawText
+
+    ; Scary screech + pause
+    MOV AX, 180
+    MOV CX, 150
+    CALL ENG_Beep
+    MOV AX, 6000
+    MOV CX, 200
+    CALL ENG_Beep
+    MOV AX, 1000
+    CALL ENG_Delay
+    CALL ENG_FlushKeys
+
+    ; Redraw clean arena, HUD, and snake
+    MOV BH, ENG_COL_NORM
+    CALL ENG_ClearScreen
+
+    MOV DL, 0
+    MOV DH, 1
+    MOV CL, 80
+    MOV CH, 24
+    MOV BL, ENG_COL_GREEN
+    CALL ENG_DrawBox
+
+    MOV DL, 2
+    MOV DH, 0
+    MOV BL, ENG_COL_GREEN
+    MOV SI, OFFSET SNK_ScoreLbl
+    CALL ENG_DrawText
+
+    MOV AX, SNK_Score
+    MOV DL, 9
+    MOV DH, 0
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    MOV DL, 30
+    MOV DH, 0
+    MOV BL, ENG_COL_CYAN
+    MOV SI, OFFSET SNK_Msg3
+    CALL ENG_DrawText
+
+    CALL SNK_DrawSnake
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+SNK_Jumpscare ENDP
 ; ----------------------------------------------------------------------------
 ; SNK_Play - main Snake entry point
 ; ----------------------------------------------------------------------------
