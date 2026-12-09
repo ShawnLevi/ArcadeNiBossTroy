@@ -50,9 +50,30 @@ ENG_COL_BLMAG   EQU 8Dh         ; Blinking bright magenta on black
 ENG_COL_BLYEL   EQU 8Eh         ; Blinking yellow on black
 ENG_COL_BLWHT   EQU 8Fh         ; Blinking bright white on black
 
+; Hardware make scan codes (for INT 09h real-time key-state input)
+ENG_SC_ESC      EQU 01h
+ENG_SC_W        EQU 11h
+ENG_SC_P        EQU 19h
+ENG_SC_ENTER    EQU 1Ch
+ENG_SC_A        EQU 1Eh
+ENG_SC_S        EQU 1Fh
+ENG_SC_D        EQU 20h
+ENG_SC_SPACE    EQU 39h
+ENG_SC_UP       EQU 48h
+ENG_SC_LEFT     EQU 4Bh
+ENG_SC_RGHT     EQU 4Dh
+ENG_SC_DOWN     EQU 50h
+
 ; Engine state & scratch variables
 ENG_RandSeed    DW 0ACE1h
 ENG_BoxLeft     DB 0
 ENG_BoxTop      DB 0
 ENG_BoxRight    DB 0
 ENG_BoxBot      DB 0
+
+; INT 09h real-time keyboard state (eliminates BIOS typematic repeat delay)
+ENG_KbdActive   DB 0            ; 1 while custom INT 09h ISR is installed
+ENG_OldInt9Off  DW 0
+ENG_OldInt9Seg  DW 0
+ENG_KeyDown     DB 128 DUP(0)   ; 1 while key is physically held down
+ENG_KeyPress    DB 128 DUP(0)   ; 1 once on rising edge of fresh key press

@@ -53,6 +53,10 @@ TET_IS_ClearLoop:
     MOV TET_GravDelay, 10
     MOV TET_Dirty, 1
     MOV TET_Paused, 0
+    MOV TET_SoftTick, 0
+    MOV TET_SoftLock, 0
+    MOV TET_DasDir, 0
+    MOV TET_DasTick, 0
 
     ; Pre-roll upcoming piece (0..6) for TET_SpawnPiece and HUD preview
     MOV AX, TET_NUM_PIECES
@@ -1021,73 +1025,25 @@ TET_Play PROC
     CALL TET_DrawHUD
     MOV TET_Dirty, 0
 
-    CALL ENG_FlushKeys
+    ; Install real-time INT 09h keyboard handler (zero BIOS repeat delay)
+    CALL ENG_KbdInit
 
-    ; 3. Main non-blocking game loop (~20 FPS)
+    ; 3. Main game loop (~40 FPS: instant soft drop + smooth DAS + tap rotate)
 TET_Loop:
-    CALL ENG_GetKey
-    CMP AX, 0
-    JNE TET_HasKey
-    JMP TET_CheckGravity
-
-TET_HasKey:
-    ; ESC -> quit back to Arcade Menu
-    CMP AL, ENG_KEY_ESC
-    JNE TET_NotEsc
+    ; ESC (tap) -> quit back to Arcade Menu
+    MOV AL, ENG_SC_ESC
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE TET_ChkPause
     JMP TET_Done
 
-TET_NotEsc:
-    ; P / p -> toggle Pause
-    CMP AL, 'p'
-    JE TET_TogglePause
-    CMP AL, 'P'
-    JE TET_TogglePause
+TET_ChkPause:
+    ; P (tap) -> toggle Pause
+    MOV AL, ENG_SC_P
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE TET_ChkIfPaused
 
-    ; Ignore movement keys while paused
-    CMP TET_Paused, 1
-    JNE TET_NotPaused
-    JMP TET_Tick
-
-TET_NotPaused:
-    ; Left: Arrow Left or A/a
-    CMP AH, ENG_SCAN_LEFT
-    JE TET_KeyLeft
-    CMP AL, 'a'
-    JE TET_KeyLeft
-    CMP AL, 'A'
-    JE TET_KeyLeft
-
-    ; Right: Arrow Right or D/d
-    CMP AH, ENG_SCAN_RGHT
-    JE TET_KeyRight
-    CMP AL, 'd'
-    JE TET_KeyRight
-    CMP AL, 'D'
-    JE TET_KeyRight
-
-    ; Rotate: Arrow Up or W/w
-    CMP AH, ENG_SCAN_UP
-    JE TET_KeyRotate
-    CMP AL, 'w'
-    JE TET_KeyRotate
-    CMP AL, 'W'
-    JE TET_KeyRotate
-
-    ; Soft Drop: Arrow Down or S/s
-    CMP AH, ENG_SCAN_DOWN
-    JE TET_KeyDown
-    CMP AL, 's'
-    JE TET_KeyDown
-    CMP AL, 'S'
-    JE TET_KeyDown
-
-    ; Hard Drop: Space
-    CMP AL, ENG_KEY_SPACE
-    JE TET_KeyHardDrop
-
-    JMP TET_CheckGravity
-
-TET_TogglePause:
     XOR TET_Paused, 1
     CMP TET_Paused, 1
     JNE TET_Unpaused
@@ -1102,51 +1058,142 @@ TET_Unpaused:
     MOV TET_Dirty, 1
     JMP TET_RenderCheck
 
-TET_KeyLeft:
-    MOV AL, -1
-    XOR AH, AH
-    CALL TET_TryMove
-    JMP TET_CheckGravity
+TET_ChkIfPaused:
+    CMP TET_Paused, 1
+    JNE TET_ActiveInput
+    JMP TET_Tick
 
-TET_KeyRight:
-    MOV AL, 1
-    XOR AH, AH
-    CALL TET_TryMove
-    JMP TET_CheckGravity
-
-TET_KeyRotate:
+TET_ActiveInput:
+    ; Rotate (tap): Arrow Up or W
+    MOV AL, ENG_SC_UP
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JNE TET_DoRotate
+    MOV AL, ENG_SC_W
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE TET_ChkHardDrop
+TET_DoRotate:
     CALL TET_TryRotate
+
+TET_ChkHardDrop:
+    ; Hard Drop (tap): Space
+    MOV AL, ENG_SC_SPACE
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE TET_ChkHoriz
+    CALL TET_HardDrop
+    CMP AX, 0
+    JNE TET_HD_Ok
+    JMP TET_HandleTopOut
+TET_HD_Ok:
+    MOV TET_SoftLock, 1
+    JMP TET_RenderCheck
+
+TET_ChkHoriz:
+    ; Horizontal move (held Left/A or Right/D) with crisp DAS auto-shift
+    XOR BL, BL                  ; BL = desired dir (-1, 0, +1)
+    MOV AL, ENG_SC_LEFT
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE TET_WantLeft
+    MOV AL, ENG_SC_A
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JE TET_ChkWantRight
+TET_WantLeft:
+    MOV BL, -1
+    JMP TET_ApplyDas
+
+TET_ChkWantRight:
+    MOV AL, ENG_SC_RGHT
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE TET_WantRight
+    MOV AL, ENG_SC_D
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JE TET_ApplyDas
+TET_WantRight:
+    MOV BL, 1
+
+TET_ApplyDas:
+    CMP BL, 0
+    JNE TET_DasHeld
+    MOV TET_DasDir, 0
+    MOV TET_DasTick, 0
+    JMP TET_ChkSoftDrop
+
+TET_DasHeld:
+    CMP BL, TET_DasDir
+    JE TET_DasRepeat
+    ; Fresh press: move immediately, then wait 6 frames (150ms) before repeat
+    MOV TET_DasDir, BL
+    MOV TET_DasTick, 6
+    MOV AL, BL
+    XOR AH, AH
+    CALL TET_TryMove
+    JMP TET_ChkSoftDrop
+
+TET_DasRepeat:
+    DEC TET_DasTick
+    JNZ TET_ChkSoftDrop
+    ; Smooth auto-shift every 2 frames (50ms)
+    MOV TET_DasTick, 2
+    MOV AL, BL
+    XOR AH, AH
+    CALL TET_TryMove
+
+TET_ChkSoftDrop:
+    ; True Soft Drop (held Down or S): instant start, 20 rows/sec, zero lag
+    MOV AL, ENG_SC_DOWN
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE TET_DownHeld
+    MOV AL, ENG_SC_S
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE TET_DownHeld
+
+    ; Down released: reset soft drop timer & lock-release guard
+    MOV TET_SoftTick, 0
+    MOV TET_SoftLock, 0
     JMP TET_CheckGravity
 
-TET_KeyDown:
+TET_DownHeld:
+    CMP TET_SoftLock, 1
+    JE TET_CheckGravity         ; Wait for Down release after previous lock
+
+    CMP TET_SoftTick, 0
+    JE TET_DoSoftStep
+    DEC TET_SoftTick
+    JMP TET_RenderCheck
+
+TET_DoSoftStep:
+    MOV TET_SoftTick, 2         ; Next soft-drop step in 50ms
     XOR AL, AL
     MOV AH, 1
     CALL TET_TryMove
     CMP AX, 0
-    JE TET_KeyDownLock
+    JE TET_SoftLockPiece
     INC TET_Score
     MOV TET_GravTick, 0
     JMP TET_RenderCheck
 
-TET_KeyDownLock:
+TET_SoftLockPiece:
+    MOV TET_SoftLock, 1         ; Do not slam the newly spawned piece
     CALL TET_LockAndSpawn
     CMP AX, 0
-    JE TET_HandleTopOut
-    JMP TET_RenderCheck
-
-TET_KeyHardDrop:
-    CALL TET_HardDrop
-    CMP AX, 0
-    JE TET_HandleTopOut
+    JNE TET_SLP_Ok
+    JMP TET_HandleTopOut
+TET_SLP_Ok:
     JMP TET_RenderCheck
 
 TET_CheckGravity:
-    CMP TET_Paused, 1
-    JE TET_Tick
-
     INC TET_GravTick
-    MOV AL, TET_GravTick
-    CMP AL, TET_GravDelay
+    MOV AL, TET_GravDelay
+    SHL AL, 1                   ; Scale 50ms delay to 25ms frame ticks
+    CMP TET_GravTick, AL
     JB TET_RenderCheck
 
     MOV TET_GravTick, 0
@@ -1170,7 +1217,7 @@ TET_RenderCheck:
     CALL TET_DrawHUD
 
 TET_Tick:
-    MOV AX, 50                  ; ~20 FPS pacing
+    MOV AX, 25                  ; ~40 FPS real-time pacing
     CALL ENG_Delay
     JMP TET_Loop
 
@@ -1193,7 +1240,7 @@ TET_HandleTopOut:
     CALL ENG_Delay
 
 TET_Done:
-    CALL ENG_FlushKeys
+    CALL ENG_KbdDone
     MOV AX, TET_Score           ; Return final score in AX
 
     POP SI

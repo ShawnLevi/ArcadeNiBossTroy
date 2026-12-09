@@ -370,7 +370,7 @@ BRK_HitBricks PROC
     CALL BRK_Hud
 
     MOV AX, 1400
-    MOV CX, 15
+    MOV CX, 10
     CALL ENG_Beep
 
     MOV AL, 1
@@ -435,7 +435,7 @@ BRK_HP_SetDx:
     MOV BRK_Ny, 21
 
     MOV AX, 2200
-    MOV CX, 15
+    MOV CX, 10
     CALL ENG_Beep
 
 BRK_HP_Ok:
@@ -549,7 +549,7 @@ BRK_NextLevel PROC
     INC BRK_Level
     CMP BRK_Level, 4
     JB BRK_NL_Build
-    MOV BRK_Delay, 1
+    MOV BRK_Delay, 2
 
 BRK_NL_Build:
     MOV AX, 1200
@@ -567,81 +567,98 @@ BRK_NextLevel ENDP
 
 ; ----------------------------------------------------------------------------
 ; BRK_Key
-;   Handles one keystroke from ENG_GetKey (AH = scan code, AL = ASCII).
-;   Output: CF = 1 if ESC pressed (quit), CF = 0 otherwise
+;   Polls real-time INT 09h key states each frame (~40 FPS):
+;     - ESC (tap)           : quit (CF = 1)
+;     - P (tap)             : pause
+;     - Left / A (held)     : smooth paddle slide left (-2 cols/frame)
+;     - Right / D (held)    : smooth paddle slide right (+2 cols/frame)
+;     - Space / W / Up (tap): launch ball when serving
+;   Output: CF = 1 if ESC pressed, CF = 0 otherwise
 ; ----------------------------------------------------------------------------
 BRK_Key PROC
     PUSH AX
 
-    CMP AL, ENG_KEY_ESC
-    JNE BRK_KY_ChkP
+    ; ESC -> quit cleanly
+    MOV AL, ENG_SC_ESC
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE BRK_KY_ChkP
     STC
     JMP BRK_KY_Done
 
 BRK_KY_ChkP:
-    CMP AL, 'p'
-    JNE BRK_KY_ChkPU
-    JMP BRK_KY_Pause
-BRK_KY_ChkPU:
-    CMP AL, 'P'
-    JNE BRK_KY_ChkL
-    JMP BRK_KY_Pause
-
-BRK_KY_ChkL:
-
-    CMP AH, ENG_SCAN_LEFT
-    JE BRK_KY_Left
-    CMP AL, 'a'
-    JE BRK_KY_Left
-    CMP AL, 'A'
-    JE BRK_KY_Left
-
-    CMP AH, ENG_SCAN_RGHT
-    JE BRK_KY_Right
-    CMP AL, 'd'
-    JE BRK_KY_Right
-    CMP AL, 'D'
-    JE BRK_KY_Right
-
-    CMP AL, ENG_KEY_SPACE
-    JE BRK_KY_Launch
-    CMP AL, 'w'
-    JE BRK_KY_Launch
-    CMP AL, 'W'
-    JE BRK_KY_Launch
-    CMP AH, ENG_SCAN_UP
-    JE BRK_KY_Launch
-
+    MOV AL, ENG_SC_P
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE BRK_KY_ChkL
+    CALL BRK_DoPause
     CLC
     JMP BRK_KY_Done
 
-BRK_KY_Left:
+BRK_KY_ChkL:
+    ; Held Left or A -> glide paddle left smoothly
+    MOV AL, ENG_SC_LEFT
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE BRK_KY_DoLeft
+    MOV AL, ENG_SC_A
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JE BRK_KY_ChkR
+
+BRK_KY_DoLeft:
     MOV AL, BRK_Px
-    SUB AL, 4
+    SUB AL, 2
     CMP AL, 10
     JAE BRK_KY_SetL
     MOV AL, 10
 BRK_KY_SetL:
+    CMP AL, BRK_Px
+    JE BRK_KY_ChkLaunch
     MOV BRK_Px, AL
     CALL BRK_DrawPaddle
-    CLC
-    JMP BRK_KY_Done
+    JMP BRK_KY_ChkLaunch
 
-BRK_KY_Right:
+BRK_KY_ChkR:
+    ; Held Right or D -> glide paddle right smoothly
+    MOV AL, ENG_SC_RGHT
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE BRK_KY_DoRight
+    MOV AL, ENG_SC_D
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JE BRK_KY_ChkLaunch
+
+BRK_KY_DoRight:
     MOV AL, BRK_Px
-    ADD AL, 4
+    ADD AL, 2
     CMP AL, 61
     JBE BRK_KY_SetR
     MOV AL, 61
 BRK_KY_SetR:
+    CMP AL, BRK_Px
+    JE BRK_KY_ChkLaunch
     MOV BRK_Px, AL
     CALL BRK_DrawPaddle
-    CLC
-    JMP BRK_KY_Done
+
+BRK_KY_ChkLaunch:
+    MOV AL, ENG_SC_SPACE
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JNE BRK_KY_Launch
+    MOV AL, ENG_SC_W
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JNE BRK_KY_Launch
+    MOV AL, ENG_SC_UP
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JE BRK_KY_Clear
 
 BRK_KY_Launch:
     CMP BRK_Serve, 0
-    JE BRK_KY_NoLaunch
+    JE BRK_KY_Clear
     MOV BRK_Serve, 0
     MOV AX, 2
     CALL ENG_RandRange          ; AX = 0 or 1
@@ -649,12 +666,8 @@ BRK_KY_Launch:
     DEC AL                      ; AL = -1 or +1
     MOV BRK_Dx, AL
     MOV BRK_Dy, 0FFh            ; Launch upward
-BRK_KY_NoLaunch:
-    CLC
-    JMP BRK_KY_Done
 
-BRK_KY_Pause:
-    CALL BRK_DoPause
+BRK_KY_Clear:
     CLC
 
 BRK_KY_Done:
@@ -718,7 +731,7 @@ BRK_Play PROC
     ; 3. Reset all internal Breakout game state
     MOV BRK_Score, 0
     MOV BRK_Lives, 3
-    MOV BRK_Delay, 2
+    MOV BRK_Delay, 3
     MOV BRK_Px, 31
     MOV BRK_Level, 1
     MOV BRK_Bx, 0
@@ -727,22 +740,16 @@ BRK_Play PROC
     CALL BRK_MkBricks
     CALL BRK_Hud
     CALL BRK_Reset
-    CALL ENG_FlushKeys
+    CALL ENG_KbdInit
 
-    ; 4. Main game loop (~30 FPS frame pacing)
+    ; 4. Main game loop (~40 FPS real-time input + smooth paddle glide)
 BRK_Loop:
-    MOV AX, 33
+    MOV AX, 25
     CALL ENG_Delay
 
-BRK_PollKeys:
-    CALL ENG_GetKey
-    CMP AX, 0
-    JE BRK_NoMoreKeys
     CALL BRK_Key
     JC BRK_Exit
-    JMP BRK_PollKeys
 
-BRK_NoMoreKeys:
     CMP BRK_Serve, 0
     JE BRK_Playing
     CALL BRK_ServeBall
@@ -771,6 +778,7 @@ BRK_ChkClear:
     JMP BRK_Loop
 
 BRK_Exit:
+    CALL ENG_KbdDone
     MOV AX, BRK_Score           ; Return final score in AX
 
     POP SI

@@ -109,71 +109,122 @@ SNK_MS_Head:
 SNK_MoveSnake ENDP
 
 ; ----------------------------------------------------------------------------
+; SNK_CheckTap / SNK_CheckHeld
+;   Helpers for checking arrow + WASD pairs cleanly.
+;   Input:  AL = scan1, BL = scan2
+;   Output: AL = 1 if either key triggered/held, 0 otherwise
+; ----------------------------------------------------------------------------
+SNK_CheckTap PROC
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JNE SNK_CT_Yes
+    MOV AL, BL
+    CALL ENG_ConsumeKey
+SNK_CT_Yes:
+    RET
+SNK_CheckTap ENDP
+
+SNK_CheckHeld PROC
+    CALL ENG_IsKeyDown
+    CMP AL, 0
+    JNE SNK_CH_Yes
+    MOV AL, BL
+    CALL ENG_IsKeyDown
+SNK_CH_Yes:
+    RET
+SNK_CheckHeld ENDP
+
+; ----------------------------------------------------------------------------
 ; SNK_HandleKey
-;   Updates (SNK_DirX, SNK_DirY) from AX (AH=scan code, AL=ASCII).
-;   Prevents instant 180-degree reversal.
+;   Polls real-time INT 09h direction keys (Arrows or WASD) with zero repeat
+;   queue lag. Buffers the turn in (SNK_NextDX, SNK_NextDY), preventing
+;   instant 180-degree self-reversal against committed (SNK_DirX, SNK_DirY).
 ; ----------------------------------------------------------------------------
 SNK_HandleKey PROC
-    ; UP: scan code 48h, 'W', or 'w'
-    CMP AH, ENG_SCAN_UP
-    JE SNK_HK_Up
-    CMP AL, 'W'
-    JE SNK_HK_Up
-    CMP AL, 'w'
-    JE SNK_HK_Up
+    PUSH AX
+    PUSH BX
 
-    ; DOWN: scan code 50h, 'S', or 's'
-    CMP AH, ENG_SCAN_DOWN
-    JE SNK_HK_Down
-    CMP AL, 'S'
-    JE SNK_HK_Down
-    CMP AL, 's'
-    JE SNK_HK_Down
+    ; 1. Prioritize fresh taps (captures quick turns even mid-tick)
+    MOV AL, ENG_SC_UP
+    MOV BL, ENG_SC_W
+    CALL SNK_CheckTap
+    CMP AL, 0
+    JNE SNK_HK_Up
 
-    ; LEFT: scan code 4Bh, 'A', or 'a'
-    CMP AH, ENG_SCAN_LEFT
-    JE SNK_HK_Left
-    CMP AL, 'A'
-    JE SNK_HK_Left
-    CMP AL, 'a'
-    JE SNK_HK_Left
+    MOV AL, ENG_SC_DOWN
+    MOV BL, ENG_SC_S
+    CALL SNK_CheckTap
+    CMP AL, 0
+    JNE SNK_HK_Down
 
-    ; RIGHT: scan code 4Dh, 'D', or 'd'
-    CMP AH, ENG_SCAN_RGHT
-    JE SNK_HK_Right
-    CMP AL, 'D'
-    JE SNK_HK_Right
-    CMP AL, 'd'
-    JE SNK_HK_Right
-    RET
+    MOV AL, ENG_SC_LEFT
+    MOV BL, ENG_SC_A
+    CALL SNK_CheckTap
+    CMP AL, 0
+    JNE SNK_HK_Left
+
+    MOV AL, ENG_SC_RGHT
+    MOV BL, ENG_SC_D
+    CALL SNK_CheckTap
+    CMP AL, 0
+    JNE SNK_HK_Right
+
+    ; 2. Fallback to held keys so pressing slightly early still turns cleanly
+    MOV AL, ENG_SC_UP
+    MOV BL, ENG_SC_W
+    CALL SNK_CheckHeld
+    CMP AL, 0
+    JNE SNK_HK_Up
+
+    MOV AL, ENG_SC_DOWN
+    MOV BL, ENG_SC_S
+    CALL SNK_CheckHeld
+    CMP AL, 0
+    JNE SNK_HK_Down
+
+    MOV AL, ENG_SC_LEFT
+    MOV BL, ENG_SC_A
+    CALL SNK_CheckHeld
+    CMP AL, 0
+    JNE SNK_HK_Left
+
+    MOV AL, ENG_SC_RGHT
+    MOV BL, ENG_SC_D
+    CALL SNK_CheckHeld
+    CMP AL, 0
+    JNE SNK_HK_Right
+    JMP SNK_HK_Done
 
 SNK_HK_Up:
     CMP SNK_DirY, 1
     JE SNK_HK_Done
-    MOV SNK_DirX, 0
-    MOV SNK_DirY, -1
-    RET
+    MOV SNK_NextDX, 0
+    MOV SNK_NextDY, -1
+    JMP SNK_HK_Done
 
 SNK_HK_Down:
     CMP SNK_DirY, -1
     JE SNK_HK_Done
-    MOV SNK_DirX, 0
-    MOV SNK_DirY, 1
-    RET
+    MOV SNK_NextDX, 0
+    MOV SNK_NextDY, 1
+    JMP SNK_HK_Done
 
 SNK_HK_Left:
     CMP SNK_DirX, 1
     JE SNK_HK_Done
-    MOV SNK_DirX, -1
-    MOV SNK_DirY, 0
-    RET
+    MOV SNK_NextDX, -1
+    MOV SNK_NextDY, 0
+    JMP SNK_HK_Done
 
 SNK_HK_Right:
     CMP SNK_DirX, -1
     JE SNK_HK_Done
-    MOV SNK_DirX, 1
-    MOV SNK_DirY, 0
+    MOV SNK_NextDX, 1
+    MOV SNK_NextDY, 0
+
 SNK_HK_Done:
+    POP BX
+    POP AX
     RET
 SNK_HandleKey ENDP
 
@@ -465,7 +516,10 @@ SNK_Play PROC
     MOV SNK_Len, 3
     MOV SNK_DirX, 1             ; start moving right
     MOV SNK_DirY, 0
+    MOV SNK_NextDX, 1
+    MOV SNK_NextDY, 0
     MOV SNK_Speed, 100
+    MOV SNK_AccMs, 0
 
     ; Snake starts in the middle: head (40,12), body (39,12), (38,12)
     MOV SNK_BodyX, 40
@@ -506,33 +560,43 @@ SNK_Play PROC
     MOV SI, OFFSET SNK_Msg3
     CALL ENG_DrawText
 
-    ; Draw the snake
+    ; Draw the snake & enable real-time INT 09h keyboard input
     CALL SNK_DrawSnake
     CALL SNK_SpawnFood
+    CALL ENG_KbdInit
 
-    CALL ENG_FlushKeys
-
-    ; 3. Game loop (movement comes in step 3)
+    ; 3. Zero-lag game loop (polls input every 20ms, steps every SNK_Speed ms)
 SNK_Loop:
-    CALL ENG_GetKey
-    CMP AX, 0
-    JE SNK_Tick
+    MOV AL, ENG_SC_ESC
+    CALL ENG_ConsumeKey
+    CMP AL, 0
+    JNE SNK_Done
 
-    CMP AL, ENG_KEY_ESC
-    JE SNK_Done
     CALL SNK_HandleKey
-    
-SNK_Tick:
+
+    MOV AX, 20
+    CALL ENG_Delay
+
+    ADD SNK_AccMs, 20
+    MOV AX, SNK_AccMs
+    CMP AX, SNK_Speed
+    JB SNK_Loop
+
+    MOV SNK_AccMs, 0
+    MOV AL, SNK_NextDX
+    MOV SNK_DirX, AL
+    MOV AL, SNK_NextDY
+    MOV SNK_DirY, AL
+
     CALL SNK_MoveSnake
     CALL SNK_CheckCollision
     CMP AL, 1
     JE SNK_Done
     CALL SNK_CheckFood
-    MOV AX, SNK_Speed
-    CALL ENG_Delay
     JMP SNK_Loop
 
 SNK_Done:
+    CALL ENG_KbdDone
     MOV AX, SNK_Score           ; Return final score in AX
 
     POP SI

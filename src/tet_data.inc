@@ -74,6 +74,10 @@ TET_GravTick    DB 0            ; Frame counter for gravity drop (for Vinz)
 TET_GravDelay   DB 10           ; Frames per gravity step (decreases w/ level)
 TET_Dirty       DB 1            ; 1 = redraw playfield & HUD on next frame
 TET_Paused      DB 0            ; 1 = game paused
+TET_SoftTick    DB 0            ; Soft-drop cadence counter (25ms frames)
+TET_SoftLock    DB 0            ; 1 = wait for Down release after lock
+TET_DasDir      DB 0            ; Held horizontal dir (-1=L, 0=none, +1=R)
+TET_DasTick     DB 0            ; DAS horizontal auto-shift timer
 
 ; ----------------------------------------------------------------------------
 ; Screen Layout Constants (80x25 Text Mode)

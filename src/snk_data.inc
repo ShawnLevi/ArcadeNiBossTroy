@@ -20,6 +20,8 @@ SNK_Len         DW 0                ; current length
 ; ---- Direction (-1, 0, or 1) ----
 SNK_DirX        DB 0                ; 1 = right, -1 = left
 SNK_DirY        DB 0                ; 1 = down,  -1 = up
+SNK_NextDX      DB 1                ; Buffered next X direction
+SNK_NextDY      DB 0                ; Buffered next Y direction
 
 ; ---- Food position ----
 SNK_FoodX       DB 0
@@ -27,6 +29,7 @@ SNK_FoodY       DB 0
 
 ; ---- Speed (delay in ms, smaller = faster) ----
 SNK_Speed       DW 100
+SNK_AccMs       DW 0                ; Accumulated ms in 20ms sub-ticks
 
 
 SNK_Title       DB '  S N A K E   (STARTER STUB)  ', 0

@@ -31,6 +31,11 @@ ENG_InitVideo PROC
     MOV CX, 2607h
     INT 10h
 
+    ; Set fastest BIOS typematic rate (250ms delay, 30/sec) for menu UI
+    MOV AX, 0305h
+    MOV BX, 0000h
+    INT 16h
+
     ; Seed PRNG from BIOS system clock ticks (CX:DX)
     MOV AH, 00h
     INT 1Ah
@@ -48,12 +53,184 @@ ENG_IV_SeedOk:
 ENG_InitVideo ENDP
 
 ; ----------------------------------------------------------------------------
+; ENG_KbdISR
+;   Hardware INT 09h keyboard interrupt handler. Tracks live held-key state
+;   (ENG_KeyDown) and single-shot rising-edge presses (ENG_KeyPress) directly
+;   from port 60h with zero BIOS typematic repeat delay.
+; ----------------------------------------------------------------------------
+ENG_KbdISR PROC FAR
+    PUSH AX
+    PUSH BX
+    PUSH DS
+
+    MOV AX, @DATA
+    MOV DS, AX
+
+    IN AL, 60h                  ; Read raw scan code from keyboard controller
+
+    CMP AL, 0E0h                ; Ignore extended-key prefix bytes
+    JE ENG_KI_Eoi
+    CMP AL, 0E1h
+    JE ENG_KI_Eoi
+
+    TEST AL, 80h                ; Bit 7 = 1 means key released (break)
+    JNZ ENG_KI_Up
+
+    ; Key pressed (make): AL = 0..7Fh
+    XOR AH, AH
+    MOV BX, AX
+    CMP BYTE PTR ENG_KeyDown[BX], 0
+    JNE ENG_KI_Eoi              ; Already held -> ignore hardware repeat
+    MOV BYTE PTR ENG_KeyDown[BX], 1
+    MOV BYTE PTR ENG_KeyPress[BX], 1
+    JMP ENG_KI_Eoi
+
+ENG_KI_Up:
+    AND AL, 7Fh                 ; Clear break bit -> scan code 0..7Fh
+    XOR AH, AH
+    MOV BX, AX
+    MOV BYTE PTR ENG_KeyDown[BX], 0
+
+ENG_KI_Eoi:
+    MOV AL, 20h                 ; Non-specific EOI to master 8259 PIC
+    OUT 20h, AL
+
+    POP DS
+    POP BX
+    POP AX
+    IRET
+ENG_KbdISR ENDP
+
+; ----------------------------------------------------------------------------
+; ENG_KbdInit
+;   Installs ENG_KbdISR on INT 09h for real-time game input. Safe to call
+;   repeatedly (no-op if already installed). Must pair with ENG_KbdDone.
+; ----------------------------------------------------------------------------
+ENG_KbdInit PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH ES
+
+    CMP ENG_KbdActive, 1
+    JE ENG_KBI_Done
+
+    XOR SI, SI
+    MOV CX, 128
+ENG_KBI_Clr:
+    MOV BYTE PTR ENG_KeyDown[SI], 0
+    MOV BYTE PTR ENG_KeyPress[SI], 0
+    INC SI
+    LOOP ENG_KBI_Clr
+
+    ; Save original INT 09h vector (ES:BX)
+    MOV AX, 3509h
+    INT 21h
+    MOV ENG_OldInt9Off, BX
+    MOV ENG_OldInt9Seg, ES
+
+    ; Install ENG_KbdISR on INT 09h
+    PUSH DS
+    MOV AX, CS
+    MOV DS, AX
+    MOV DX, OFFSET ENG_KbdISR
+    MOV AX, 2509h
+    INT 21h
+    POP DS
+
+    MOV ENG_KbdActive, 1
+
+ENG_KBI_Done:
+    POP ES
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+ENG_KbdInit ENDP
+
+; ----------------------------------------------------------------------------
+; ENG_KbdDone
+;   Restores the original BIOS INT 09h vector and drains the BIOS key buffer.
+; ----------------------------------------------------------------------------
+ENG_KbdDone PROC
+    PUSH AX
+    PUSH DX
+
+    CMP ENG_KbdActive, 0
+    JE ENG_KBD_Done
+
+    PUSH DS
+    MOV DX, ENG_OldInt9Off
+    MOV AX, ENG_OldInt9Seg
+    MOV DS, AX
+    MOV AX, 2509h
+    INT 21h
+    POP DS
+
+    MOV ENG_KbdActive, 0
+
+ENG_KBD_Flush:
+    MOV AH, 01h
+    INT 16h
+    JZ ENG_KBD_Done
+    MOV AH, 00h
+    INT 16h
+    JMP ENG_KBD_Flush
+
+ENG_KBD_Done:
+    POP DX
+    POP AX
+    RET
+ENG_KbdDone ENDP
+
+; ----------------------------------------------------------------------------
+; ENG_IsKeyDown
+;   Checks whether a key is currently physically held down (INT 09h mode).
+;   Input:  AL = hardware scan code (0..127, e.g. ENG_SC_LEFT)
+;   Output: AL = 1 if held down, 0 otherwise (AH = 0)
+; ----------------------------------------------------------------------------
+ENG_IsKeyDown PROC
+    PUSH BX
+    AND AL, 7Fh
+    XOR AH, AH
+    MOV BX, AX
+    MOV AL, BYTE PTR ENG_KeyDown[BX]
+    POP BX
+    RET
+ENG_IsKeyDown ENDP
+
+; ----------------------------------------------------------------------------
+; ENG_ConsumeKey
+;   Checks and atomically clears a rising-edge key press (INT 09h mode).
+;   Input:  AL = hardware scan code (0..127, e.g. ENG_SC_SPACE)
+;   Output: AL = 1 if newly pressed since last check, 0 otherwise (AH = 0)
+; ----------------------------------------------------------------------------
+ENG_ConsumeKey PROC
+    PUSH BX
+    AND AL, 7Fh
+    XOR AH, AH
+    MOV BX, AX
+    CLI
+    MOV AL, BYTE PTR ENG_KeyPress[BX]
+    MOV BYTE PTR ENG_KeyPress[BX], 0
+    STI
+    POP BX
+    RET
+ENG_ConsumeKey ENDP
+
+; ----------------------------------------------------------------------------
 ; ENG_RestoreVideo
-;   Restores clean 80x25 text mode and visible cursor before returning to DOS.
+;   Restores BIOS keyboard (if hooked), 80x25 text mode, and visible cursor.
 ; ----------------------------------------------------------------------------
 ENG_RestoreVideo PROC
     PUSH AX
     PUSH CX
+
+    CALL ENG_KbdDone
 
     MOV AX, 0003h
     INT 10h
@@ -323,21 +500,46 @@ ENG_GetKey ENDP
 
 ; ----------------------------------------------------------------------------
 ; ENG_WaitKey
-;   Blocking wait for a keystroke via BIOS INT 16h.
-;   Output: AH = scan code, AL = ASCII code.
+;   Blocking wait for a keystroke (works in both BIOS INT 16h & INT 09h modes).
+;   Output: AH = scan code, AL = ASCII code (AL=0 in INT 09h mode).
 ; ----------------------------------------------------------------------------
 ENG_WaitKey PROC
+    CMP ENG_KbdActive, 1
+    JE ENG_WK_Int9
     MOV AH, 00h
     INT 16h
+    RET
+
+ENG_WK_Int9:
+    PUSH BX
+ENG_WK_Loop:
+    XOR BX, BX
+ENG_WK_Scan:
+    CMP BYTE PTR ENG_KeyPress[BX], 0
+    JNE ENG_WK_Got
+    INC BX
+    CMP BX, 128
+    JB ENG_WK_Scan
+    HLT
+    JMP ENG_WK_Loop
+
+ENG_WK_Got:
+    MOV BYTE PTR ENG_KeyPress[BX], 0
+    MOV AH, BL
+    XOR AL, AL
+    POP BX
     RET
 ENG_WaitKey ENDP
 
 ; ----------------------------------------------------------------------------
 ; ENG_FlushKeys
-;   Clears all pending keystrokes from the BIOS keyboard buffer.
+;   Clears all pending keystrokes (works in both BIOS INT 16h & INT 09h modes).
 ; ----------------------------------------------------------------------------
 ENG_FlushKeys PROC
     PUSH AX
+    CMP ENG_KbdActive, 1
+    JE ENG_FK_Int9
+
 ENG_FK_Loop:
     MOV AH, 01h
     INT 16h
@@ -345,6 +547,19 @@ ENG_FK_Loop:
     MOV AH, 00h
     INT 16h
     JMP ENG_FK_Loop
+
+ENG_FK_Int9:
+    PUSH CX
+    PUSH SI
+    XOR SI, SI
+    MOV CX, 128
+ENG_FK_ClrLoop:
+    MOV BYTE PTR ENG_KeyPress[SI], 0
+    INC SI
+    LOOP ENG_FK_ClrLoop
+    POP SI
+    POP CX
+
 ENG_FK_Done:
     POP AX
     RET
