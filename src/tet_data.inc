@@ -72,12 +72,30 @@ TET_Level       DB 1            ; Current speed level (starts at 1)
 TET_GameOver    DB 0            ; 0 = playing, 1 = topped out / game over
 TET_GravTick    DB 0            ; Frame counter for gravity drop (for Vinz)
 TET_GravDelay   DB 10           ; Frames per gravity step (decreases w/ level)
+TET_Dirty       DB 1            ; 1 = redraw playfield & HUD on next frame
+TET_Paused      DB 0            ; 1 = game paused
 
 ; ----------------------------------------------------------------------------
-; UI Strings (Starter stub strings kept intact until Vinz updates HUD/UI)
+; Screen Layout Constants (80x25 Text Mode)
 ; ----------------------------------------------------------------------------
-TET_Title       DB '  T E T R I S   (STARTER STUB)  ', 0
-TET_Msg1        DB 'Member 4 branch: tetris', 0
-TET_Msg2        DB 'Press [SPACE] to add +10 test score', 0
-TET_Msg3        DB 'Press [ESC]   to end game & return to Menu', 0
-TET_ScoreLbl    DB 'SCORE: ', 0
+TET_BOARD_SCR_X EQU 18          ; Playfield interior left col (cols 18..37)
+TET_BOARD_SCR_Y EQU 3           ; Playfield interior top row (rows 3..22)
+TET_NEXT_SCR_X  EQU 47          ; Next-piece 4x4 preview left col
+TET_NEXT_SCR_Y  EQU 4           ; Next-piece 4x4 preview top row
+
+; ----------------------------------------------------------------------------
+; UI & HUD Strings
+; ----------------------------------------------------------------------------
+TET_Banner      DB 'A R C A D E   N I   B O S S   T R O Y   -   T E T R I S', 0
+TET_NextLbl     DB 'NEXT', 0
+TET_ScoreLbl    DB 'SCORE:', 0
+TET_LinesLbl    DB 'LINES:', 0
+TET_LevelLbl    DB 'LEVEL:', 0
+TET_CtrlTitle   DB 'CONTROLS', 0
+TET_Ctrl1       DB '<- / -> or A/D : Move', 0
+TET_Ctrl2       DB 'UP      or W   : Rotate', 0
+TET_Ctrl3       DB 'DOWN    or S   : Soft Drop', 0
+TET_Ctrl4       DB 'SPACE          : Hard Drop', 0
+TET_Ctrl5       DB 'P : Pause   ESC : Quit', 0
+TET_PausedMsg   DB '  PAUSED  ', 0
+TET_TopOutMsg   DB ' TOP OUT! ', 0
