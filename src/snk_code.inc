@@ -42,6 +42,64 @@ SNK_DS_Put:
     POP AX
     RET
 SNK_DrawSnake ENDP
+; ----------------------------------------------------------------------------
+; SNK_MoveSnake
+;   Moves the snake one step in (SNK_DirX, SNK_DirY).
+;   Erases the old tail, shifts the body, moves and draws the head.
+; ----------------------------------------------------------------------------
+SNK_MoveSnake PROC
+    PUSH AX
+    PUSH BX
+    PUSH DX
+    PUSH SI
+
+    ; 1. Erase the tail (last segment)
+    MOV SI, SNK_Len
+    DEC SI                      ; SI = index of last segment
+    MOV DL, SNK_BodyX[SI]
+    MOV DH, SNK_BodyY[SI]
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_PutChar
+
+    ; 2. Shift body: each segment takes the place of the one in front
+SNK_MS_Shift:
+    CMP SI, 0
+    JE SNK_MS_Head
+    MOV AL, SNK_BodyX[SI-1]
+    MOV SNK_BodyX[SI], AL
+    MOV AL, SNK_BodyY[SI-1]
+    MOV SNK_BodyY[SI], AL
+    DEC SI
+    JMP SNK_MS_Shift
+
+    ; 3. Move the head one step
+SNK_MS_Head:
+    MOV AL, SNK_BodyX
+    ADD AL, SNK_DirX
+    MOV SNK_BodyX, AL
+    MOV AL, SNK_BodyY
+    ADD AL, SNK_DirY
+    MOV SNK_BodyY, AL
+
+    ; 4. Old head becomes green body, new head is yellow
+    MOV DL, SNK_BodyX+1
+    MOV DH, SNK_BodyY+1
+    MOV AL, ENG_CH_BLOCK
+    MOV BL, ENG_COL_GREEN
+    CALL ENG_PutChar
+
+    MOV DL, SNK_BodyX
+    MOV DH, SNK_BodyY
+    MOV BL, ENG_COL_YEL
+    CALL ENG_PutChar
+
+    POP SI
+    POP DX
+    POP BX
+    POP AX
+    RET
+SNK_MoveSnake ENDP
 
 ; ----------------------------------------------------------------------------
 ; SNK_Play - main Snake entry point
@@ -113,6 +171,7 @@ SNK_Loop:
     JE SNK_Done
 
 SNK_Tick:
+    CALL SNK_MoveSnake
     MOV AX, SNK_Speed
     CALL ENG_Delay
     JMP SNK_Loop
