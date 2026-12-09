@@ -269,7 +269,7 @@ SNK_CheckFood PROC
     MOV AL, SNK_BodyY[SI-1]
     MOV SNK_BodyY[SI], AL
     INC SNK_Len
-    CMP SNK_Score, 30
+    CMP SNK_Score, 100
     JNE SNK_CF_Spawn
     CALL SNK_Jumpscare
 SNK_CF_Spawn:
