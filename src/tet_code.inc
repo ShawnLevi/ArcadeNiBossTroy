@@ -972,7 +972,6 @@ TET_LAS_Spawn:
     CALL TET_SpawnPiece         ; AX = 1 if ok, 0 if top-out
     MOV TET_Dirty, 1
     CALL TET_DrawNext
-    CALL TET_DrawHUD
 
     POP CX
     RET
@@ -1028,12 +1027,16 @@ TET_Play PROC
 TET_Loop:
     CALL ENG_GetKey
     CMP AX, 0
-    JE TET_CheckGravity
+    JNE TET_HasKey
+    JMP TET_CheckGravity
 
+TET_HasKey:
     ; ESC -> quit back to Arcade Menu
     CMP AL, ENG_KEY_ESC
-    JE TET_Done
+    JNE TET_NotEsc
+    JMP TET_Done
 
+TET_NotEsc:
     ; P / p -> toggle Pause
     CMP AL, 'p'
     JE TET_TogglePause
@@ -1042,8 +1045,10 @@ TET_Loop:
 
     ; Ignore movement keys while paused
     CMP TET_Paused, 1
-    JE TET_Tick
+    JNE TET_NotPaused
+    JMP TET_Tick
 
+TET_NotPaused:
     ; Left: Arrow Left or A/a
     CMP AH, ENG_SCAN_LEFT
     JE TET_KeyLeft
