@@ -845,7 +845,163 @@ TET_DrawHUD PROC
 TET_DrawHUD ENDP
 
 ; ============================================================================
-; VINZ: GAME ENTRY POINT (Section 1: UI Preview Loop)
+; VINZ: CONTROLS, GRAVITY & GAME LOOP PROCEDURES
+; ============================================================================
+
+; ----------------------------------------------------------------------------
+; TET_TryMove
+;   Attempts to move the active piece by signed offset (AL, AH).
+;   Input:  AL = delta X (signed byte, e.g. -1, 0, +1)
+;           AH = delta Y (signed byte, e.g. 0, +1)
+;   Output: AX = 1 if moved (updates TET_CurX, TET_CurY, TET_Dirty = 1)
+;           AX = 0 if blocked
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_TryMove PROC
+    PUSH DX
+
+    MOV DL, TET_CurX
+    ADD DL, AL                  ; DL = candidate X
+    MOV DH, TET_CurY
+    ADD DH, AH                  ; DH = candidate Y
+
+    MOV AL, TET_CurType
+    MOV AH, TET_CurRot
+    CALL TET_CanPlace           ; AX = 1 if valid, 0 if blocked
+    CMP AX, 0
+    JE TET_TM_Done
+
+    MOV TET_CurX, DL
+    MOV TET_CurY, DH
+    MOV TET_Dirty, 1
+
+TET_TM_Done:
+    POP DX
+    RET
+TET_TryMove ENDP
+
+; ----------------------------------------------------------------------------
+; TET_TryRotate
+;   Attempts clockwise rotation (TET_CurRot + 1) AND 3 with simple wall-kicks
+;   (0, -1, +1 horizontally) so pieces near walls still rotate cleanly.
+;   Output: AX = 1 if rotated (updates TET_CurRot, TET_CurX, TET_Dirty = 1)
+;           AX = 0 if blocked
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_TryRotate PROC
+    PUSH BX
+    PUSH DX
+
+    MOV BL, TET_CurRot
+    INC BL
+    AND BL, 03h                 ; BL = candidate rotation (0..3)
+
+    ; Try center (X)
+    MOV AL, TET_CurType
+    MOV AH, BL
+    MOV DL, TET_CurX
+    MOV DH, TET_CurY
+    CALL TET_CanPlace
+    CMP AX, 0
+    JNE TET_TR_Apply
+
+    ; Try kick left (X - 1)
+    MOV AL, TET_CurType
+    MOV AH, BL
+    MOV DL, TET_CurX
+    DEC DL
+    MOV DH, TET_CurY
+    CALL TET_CanPlace
+    CMP AX, 0
+    JNE TET_TR_Apply
+
+    ; Try kick right (X + 1)
+    MOV AL, TET_CurType
+    MOV AH, BL
+    MOV DL, TET_CurX
+    INC DL
+    MOV DH, TET_CurY
+    CALL TET_CanPlace
+    CMP AX, 0
+    JE TET_TR_Blocked
+
+TET_TR_Apply:
+    MOV TET_CurRot, BL
+    MOV TET_CurX, DL
+    MOV TET_Dirty, 1
+    MOV AX, 1
+    JMP TET_TR_Done
+
+TET_TR_Blocked:
+    XOR AX, AX
+
+TET_TR_Done:
+    POP DX
+    POP BX
+    RET
+TET_TryRotate ENDP
+
+; ----------------------------------------------------------------------------
+; TET_LockAndSpawn
+;   Locks the current piece, clears completed lines, updates NEXT/HUD,
+;   and spawns the next piece.
+;   Output: AX = 1 if game continues, AX = 0 if topped out (Game Over)
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_LockAndSpawn PROC
+    PUSH CX
+
+    CALL TET_LockPiece
+    CALL TET_ClearLines         ; AX = lines cleared (0..4)
+    CMP AX, 0
+    JE TET_LAS_NoLines
+
+    ; Line-clear feedback tone
+    MOV AX, 1500
+    MOV CX, 35
+    CALL ENG_Beep
+    JMP TET_LAS_Spawn
+
+TET_LAS_NoLines:
+    ; Subtle lock tick
+    MOV AX, 3600
+    MOV CX, 10
+    CALL ENG_Beep
+
+TET_LAS_Spawn:
+    CALL TET_SpawnPiece         ; AX = 1 if ok, 0 if top-out
+    MOV TET_Dirty, 1
+    CALL TET_DrawNext
+    CALL TET_DrawHUD
+
+    POP CX
+    RET
+TET_LockAndSpawn ENDP
+
+; ----------------------------------------------------------------------------
+; TET_HardDrop
+;   Drops the active piece straight down until blocked (+2 pts per row),
+;   then locks and spawns the next piece.
+;   Output: AX = 1 if game continues, AX = 0 if topped out (Game Over)
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_HardDrop PROC
+TET_HD_Loop:
+    XOR AL, AL
+    MOV AH, 1
+    CALL TET_TryMove
+    CMP AX, 0
+    JE TET_HD_Landed
+    ADD TET_Score, 2
+    JMP TET_HD_Loop
+
+TET_HD_Landed:
+    CALL TET_LockAndSpawn
+    RET
+TET_HardDrop ENDP
+
+; ============================================================================
+; VINZ: GAME ENTRY POINT
 ; ============================================================================
 
 TET_Play PROC
@@ -858,30 +1014,181 @@ TET_Play PROC
     CALL TET_InitState
     CALL TET_SpawnPiece
 
-    ; 2. Draw Tetris arena, board, active piece, next preview, and HUD
+    ; 2. Draw initial Tetris arena, board, active piece, next preview, and HUD
     CALL TET_DrawArena
     CALL TET_DrawBoard
     CALL TET_DrawPiece
     CALL TET_DrawNext
     CALL TET_DrawHUD
+    MOV TET_Dirty, 0
 
     CALL ENG_FlushKeys
 
-    ; 3. Wait for ESC (controls & gravity loop added in next section branch)
+    ; 3. Main non-blocking game loop (~20 FPS)
 TET_Loop:
     CALL ENG_GetKey
     CMP AX, 0
-    JE TET_Tick
+    JE TET_CheckGravity
 
+    ; ESC -> quit back to Arcade Menu
     CMP AL, ENG_KEY_ESC
     JE TET_Done
+
+    ; P / p -> toggle Pause
+    CMP AL, 'p'
+    JE TET_TogglePause
+    CMP AL, 'P'
+    JE TET_TogglePause
+
+    ; Ignore movement keys while paused
+    CMP TET_Paused, 1
+    JE TET_Tick
+
+    ; Left: Arrow Left or A/a
+    CMP AH, ENG_SCAN_LEFT
+    JE TET_KeyLeft
+    CMP AL, 'a'
+    JE TET_KeyLeft
+    CMP AL, 'A'
+    JE TET_KeyLeft
+
+    ; Right: Arrow Right or D/d
+    CMP AH, ENG_SCAN_RGHT
+    JE TET_KeyRight
+    CMP AL, 'd'
+    JE TET_KeyRight
+    CMP AL, 'D'
+    JE TET_KeyRight
+
+    ; Rotate: Arrow Up or W/w
+    CMP AH, ENG_SCAN_UP
+    JE TET_KeyRotate
+    CMP AL, 'w'
+    JE TET_KeyRotate
+    CMP AL, 'W'
+    JE TET_KeyRotate
+
+    ; Soft Drop: Arrow Down or S/s
+    CMP AH, ENG_SCAN_DOWN
+    JE TET_KeyDown
+    CMP AL, 's'
+    JE TET_KeyDown
+    CMP AL, 'S'
+    JE TET_KeyDown
+
+    ; Hard Drop: Space
+    CMP AL, ENG_KEY_SPACE
+    JE TET_KeyHardDrop
+
+    JMP TET_CheckGravity
+
+TET_TogglePause:
+    XOR TET_Paused, 1
+    CMP TET_Paused, 1
+    JNE TET_Unpaused
+    MOV DL, 23
+    MOV DH, 12
+    MOV BL, ENG_COL_BLYEL
+    MOV SI, OFFSET TET_PausedMsg
+    CALL ENG_DrawText
+    JMP TET_Tick
+
+TET_Unpaused:
+    MOV TET_Dirty, 1
+    JMP TET_RenderCheck
+
+TET_KeyLeft:
+    MOV AL, -1
+    XOR AH, AH
+    CALL TET_TryMove
+    JMP TET_CheckGravity
+
+TET_KeyRight:
+    MOV AL, 1
+    XOR AH, AH
+    CALL TET_TryMove
+    JMP TET_CheckGravity
+
+TET_KeyRotate:
+    CALL TET_TryRotate
+    JMP TET_CheckGravity
+
+TET_KeyDown:
+    XOR AL, AL
+    MOV AH, 1
+    CALL TET_TryMove
+    CMP AX, 0
+    JE TET_KeyDownLock
+    INC TET_Score
+    MOV TET_GravTick, 0
+    JMP TET_RenderCheck
+
+TET_KeyDownLock:
+    CALL TET_LockAndSpawn
+    CMP AX, 0
+    JE TET_HandleTopOut
+    JMP TET_RenderCheck
+
+TET_KeyHardDrop:
+    CALL TET_HardDrop
+    CMP AX, 0
+    JE TET_HandleTopOut
+    JMP TET_RenderCheck
+
+TET_CheckGravity:
+    CMP TET_Paused, 1
+    JE TET_Tick
+
+    INC TET_GravTick
+    MOV AL, TET_GravTick
+    CMP AL, TET_GravDelay
+    JB TET_RenderCheck
+
+    MOV TET_GravTick, 0
+    XOR AL, AL
+    MOV AH, 1
+    CALL TET_TryMove
+    CMP AX, 0
+    JNE TET_RenderCheck
+
+    CALL TET_LockAndSpawn
+    CMP AX, 0
+    JE TET_HandleTopOut
+
+TET_RenderCheck:
+    CMP TET_Dirty, 0
+    JE TET_Tick
+
+    MOV TET_Dirty, 0
+    CALL TET_DrawBoard
+    CALL TET_DrawPiece
+    CALL TET_DrawHUD
 
 TET_Tick:
     MOV AX, 50                  ; ~20 FPS pacing
     CALL ENG_Delay
     JMP TET_Loop
 
+TET_HandleTopOut:
+    CALL TET_DrawBoard
+    CALL TET_DrawHUD
+    MOV DL, 23
+    MOV DH, 12
+    MOV BL, ENG_COL_BLRED
+    MOV SI, OFFSET TET_TopOutMsg
+    CALL ENG_DrawText
+
+    MOV AX, 4500
+    MOV CX, 120
+    CALL ENG_Beep
+    MOV AX, 6000
+    MOV CX, 180
+    CALL ENG_Beep
+    MOV AX, 400
+    CALL ENG_Delay
+
 TET_Done:
+    CALL ENG_FlushKeys
     MOV AX, TET_Score           ; Return final score in AX
 
     POP SI
