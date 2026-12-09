@@ -1,0 +1,28 @@
+# DOS / MASM / TASM build artifacts
+*.OBJ
+*.obj
+*.EXE
+*.exe
+*.COM
+*.com
+*.MAP
+*.map
+*.LST
+*.lst
+*.BAK
+*.bak
+*.TR
+*.tr
+*.TD
+*.td
+*.SWP
+*.swp
+*.ILK
+*.ilk
+*.PDB
+*.pdb
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+.vscode/

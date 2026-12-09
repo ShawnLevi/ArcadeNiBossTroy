@@ -1,0 +1,34 @@
+{
+    // Project configuration for the VS Code MASM/TASM (clcxsrolau) extension.
+    // Mounts the full ArcadeNiBossTroy folder as D:\ so MAIN.ASM can INCLUDE src\*.inc
+    // and BUILD.BAT works directly inside js-dos / DOSBox.
+    "action": {
+        "copyFileAs": null,
+        "before": [
+            "mount c ${<built-in>/TASM.jsdos}",
+            "mount d ${actionFolder}",
+            "PATH %PATH%;C:\\TASM",
+            "d:",
+            "cd d:\\"
+        ],
+        "open": [
+            "echo Ready! Type BUILD then MAIN (or right-click MAIN.ASM -> Run ASM Code)."
+        ],
+        "run": [
+            "TASM MAIN.ASM",
+            "IF NOT ERRORLEVEL 1 TLINK MAIN.OBJ",
+            "IF NOT ERRORLEVEL 1 MAIN.EXE"
+        ],
+        "debug": [
+            "TASM /zi MAIN.ASM",
+            "IF NOT ERRORLEVEL 1 TLINK /v/3 MAIN.OBJ",
+            "copy C:\\TASM\\TDC2.TD TDCONFIG.TD",
+            "IF NOT ERRORLEVEL 1 TD -cTDCONFIG.TD MAIN.EXE"
+        ],
+        "ignore": [
+            "node_modules",
+            ".git",
+            ".vscode"
+        ]
+    }
+}
