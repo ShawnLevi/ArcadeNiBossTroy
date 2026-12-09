@@ -7,8 +7,27 @@
 
 SNK_Score       DW 0
 
-; TODO (Member 2): Add snake body coordinate arrays, length, direction,
-;                  food coordinates, and speed variables here.
+; TODO (Member 2): Add snake body coordinate arrays, length, direction,   --> OK bossyeng
+;                  food coordinates, and speed variables here.      -> OK bossss
+;TARA BOSSSSSSSSSINGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG TODO TODO TODO TODOOOOOO <3
+
+; ---- Snake body (each segment has an X and a Y) ----
+SNK_MAXLEN      EQU 200             ; max snake length
+SNK_BodyX       DB SNK_MAXLEN DUP(0) ; column of each segment
+SNK_BodyY       DB SNK_MAXLEN DUP(0) ; row of each segment
+SNK_Len         DW 0                ; current length
+
+; ---- Direction (-1, 0, or 1) ----
+SNK_DirX        DB 0                ; 1 = right, -1 = left
+SNK_DirY        DB 0                ; 1 = down,  -1 = up
+
+; ---- Food position ----
+SNK_FoodX       DB 0
+SNK_FoodY       DB 0
+
+; ---- Speed (delay in ms, smaller = faster) ----
+SNK_Speed       DW 100
+
 
 SNK_Title       DB '  S N A K E   (STARTER STUB)  ', 0
 SNK_Msg1        DB 'Member 2 branch: snake', 0
