@@ -51,6 +51,8 @@ TET_IS_ClearLoop:
     MOV TET_GameOver, 0
     MOV TET_GravTick, 0
     MOV TET_GravDelay, 10
+    MOV TET_Dirty, 1
+    MOV TET_Paused, 0
 
     ; Pre-roll upcoming piece (0..6) for TET_SpawnPiece and HUD preview
     MOV AX, TET_NUM_PIECES
@@ -435,17 +437,415 @@ TET_SP_Done:
 TET_SpawnPiece ENDP
 
 ; ============================================================================
-; VINZ: UI / CONTROLS & GAME ENTRY POINT (Starter Stub - Core Ready)
+; VINZ: UI / RENDERING PROCEDURES
 ; ============================================================================
-; Core Logic API ready for Vinz's arena/HUD/controls loop:
-;   1. Start of TET_Play: CALL TET_InitState  ->  CALL TET_SpawnPiece
-;   2. Move / Rotate:     load AL=TET_CurType, AH=newRot, DL=newX, DH=newY
-;                         CALL TET_CanPlace  (AX=1 -> apply new pos/rot)
-;   3. On landing:        CALL TET_LockPiece -> CALL TET_ClearLines (AX=0..4)
-;                         -> CALL TET_SpawnPiece (AX=0 -> Game Over, exit!)
-;   4. Rendering helper:  load AL=type, AH=rot -> CALL TET_GetMask (AX=mask)
-;                         piece color = TET_Colors[type]; board cell 1..7 ->
-;                         color = TET_Colors[cell - 1]
+
+; ----------------------------------------------------------------------------
+; TET_DrawCell
+;   Draws one 2-character playfield cell at board coordinates (DL, DH).
+;   Input:  DL = board col (0..9)
+;           DH = board row (0..19)
+;           AL = cell value (0 = empty, 1..7 = piece type + 1)
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawCell PROC
+    PUSH AX
+    PUSH BX
+    PUSH DX
+    PUSH SI
+
+    ; Convert board (col, row) -> screen (col * 2 + SCR_X, row + SCR_Y)
+    SHL DL, 1
+    ADD DL, TET_BOARD_SCR_X
+    ADD DH, TET_BOARD_SCR_Y
+
+    CMP AL, 0
+    JE TET_DC_Empty
+
+    ; Look up color attribute = TET_Colors[AL - 1]
+    DEC AL
+    CMP AL, TET_NUM_PIECES
+    JB TET_DC_ColOk
+    XOR AL, AL
+TET_DC_ColOk:
+    XOR AH, AH
+    MOV SI, AX
+    MOV BX, OFFSET TET_Colors
+    MOV BL, [BX+SI]             ; BL = VGA color attribute
+
+    MOV AL, ENG_CH_BLOCK
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
+    JMP TET_DC_Done
+
+TET_DC_Empty:
+    MOV AL, '.'
+    MOV BL, ENG_COL_DARK
+    CALL ENG_PutChar
+    INC DL
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_PutChar
+
+TET_DC_Done:
+    POP SI
+    POP DX
+    POP BX
+    POP AX
+    RET
+TET_DrawCell ENDP
+
+; ----------------------------------------------------------------------------
+; TET_DrawArena
+;   Draws the static 80x25 Tetris screen layout: outer frame, banner,
+;   10x20 playfield border, NEXT preview box, STATS box, and CONTROLS box.
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawArena PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    MOV BH, ENG_COL_NORM
+    CALL ENG_ClearScreen
+
+    ; Outer screen frame
+    MOV DL, 0
+    MOV DH, 0
+    MOV CL, 80
+    MOV CH, 25
+    MOV BL, ENG_COL_BLUE
+    CALL ENG_DrawBox
+
+    ; Top banner
+    MOV DL, 11
+    MOV DH, 1
+    MOV BL, ENG_COL_YEL
+    MOV SI, OFFSET TET_Banner
+    CALL ENG_DrawText
+
+    ; 10x20 Playfield border (interior cols 18..37, rows 3..22)
+    MOV DL, 17
+    MOV DH, 2
+    MOV CL, 22
+    MOV CH, 22
+    MOV BL, ENG_COL_CYAN
+    CALL ENG_DrawBox
+
+    ; NEXT preview box
+    MOV DL, 43
+    MOV DH, 2
+    MOV CL, 16
+    MOV CH, 7
+    MOV BL, ENG_COL_MAG
+    CALL ENG_DrawBox
+
+    MOV DL, 49
+    MOV DH, 2
+    MOV BL, ENG_COL_BLMAG
+    MOV SI, OFFSET TET_NextLbl
+    CALL ENG_DrawText
+
+    ; STATS box (SCORE / LINES / LEVEL)
+    MOV DL, 43
+    MOV DH, 10
+    MOV CL, 16
+    MOV CH, 6
+    MOV BL, ENG_COL_YEL
+    CALL ENG_DrawBox
+
+    MOV DL, 45
+    MOV DH, 11
+    MOV BL, ENG_COL_CYAN
+    MOV SI, OFFSET TET_ScoreLbl
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 12
+    MOV BL, ENG_COL_GREEN
+    MOV SI, OFFSET TET_LinesLbl
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 13
+    MOV BL, ENG_COL_MAG
+    MOV SI, OFFSET TET_LevelLbl
+    CALL ENG_DrawText
+
+    ; CONTROLS box
+    MOV DL, 43
+    MOV DH, 17
+    MOV CL, 33
+    MOV CH, 7
+    MOV BL, ENG_COL_GREEN
+    CALL ENG_DrawBox
+
+    MOV DL, 55
+    MOV DH, 17
+    MOV BL, ENG_COL_YEL
+    MOV SI, OFFSET TET_CtrlTitle
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 18
+    MOV BL, ENG_COL_WHITE
+    MOV SI, OFFSET TET_Ctrl1
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 19
+    MOV BL, ENG_COL_WHITE
+    MOV SI, OFFSET TET_Ctrl2
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 20
+    MOV BL, ENG_COL_WHITE
+    MOV SI, OFFSET TET_Ctrl3
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 21
+    MOV BL, ENG_COL_WHITE
+    MOV SI, OFFSET TET_Ctrl4
+    CALL ENG_DrawText
+
+    MOV DL, 45
+    MOV DH, 22
+    MOV BL, ENG_COL_NORM
+    MOV SI, OFFSET TET_Ctrl5
+    CALL ENG_DrawText
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+TET_DrawArena ENDP
+
+; ----------------------------------------------------------------------------
+; TET_DrawBoard
+;   Renders all 200 cells of TET_Board onto the playfield interior.
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawBoard PROC
+    PUSH AX
+    PUSH DX
+    PUSH SI
+
+    MOV SI, OFFSET TET_Board
+    XOR DH, DH                  ; DH = row (0..19)
+TET_DBoard_Row:
+    XOR DL, DL                  ; DL = col (0..9)
+TET_DBoard_Col:
+    MOV AL, BYTE PTR [SI]
+    CALL TET_DrawCell
+    INC SI
+    INC DL
+    CMP DL, TET_BOARD_W
+    JB TET_DBoard_Col
+
+    INC DH
+    CMP DH, TET_BOARD_H
+    JB TET_DBoard_Row
+
+    POP SI
+    POP DX
+    POP AX
+    RET
+TET_DrawBoard ENDP
+
+; ----------------------------------------------------------------------------
+; TET_DrawPiece
+;   Renders the active falling piece (TET_CurType, TET_CurRot, TET_CurX,
+;   TET_CurY) over the playfield, clipping any cells outside [0..9]x[0..19].
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawPiece PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+
+    MOV AL, TET_CurType
+    MOV AH, TET_CurRot
+    CALL TET_GetMask
+    MOV BX, AX                  ; BX = 16-bit bitmask
+
+    XOR CH, CH                  ; CH = local row (0..3)
+TET_DP_Row:
+    XOR CL, CL                  ; CL = local col (0..3)
+TET_DP_Col:
+    SHL BX, 1
+    JNC TET_DP_Next
+
+    ; Signed col = TET_CurX + CL
+    MOV DL, TET_CurX
+    ADD DL, CL
+    CMP DL, 0
+    JL TET_DP_Next
+    CMP DL, TET_BOARD_W
+    JGE TET_DP_Next
+
+    ; Signed row = TET_CurY + CH
+    MOV DH, TET_CurY
+    ADD DH, CH
+    CMP DH, 0
+    JL TET_DP_Next
+    CMP DH, TET_BOARD_H
+    JGE TET_DP_Next
+
+    MOV AL, TET_CurType
+    INC AL
+    CALL TET_DrawCell
+
+TET_DP_Next:
+    INC CL
+    CMP CL, 4
+    JB TET_DP_Col
+
+    INC CH
+    CMP CH, 4
+    JB TET_DP_Row
+
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+TET_DrawPiece ENDP
+
+; ----------------------------------------------------------------------------
+; TET_DrawNext
+;   Clears the NEXT preview box and draws TET_NextType (rotation 0).
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawNext PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    ; Clear NEXT interior (cols 44..57, rows 3..7)
+    MOV DL, 44
+    MOV DH, 3
+    MOV CL, 14
+    MOV CH, 5
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_FillRect
+
+    ; Look up color for TET_NextType
+    XOR AH, AH
+    MOV AL, TET_NextType
+    MOV SI, AX
+    MOV BX, OFFSET TET_Colors
+    MOV BL, [BX+SI]             ; BL = color attribute
+
+    ; Load 4x4 bitmask for rotation 0
+    MOV AL, TET_NextType
+    XOR AH, AH
+    CALL TET_GetMask
+    PUSH BX                     ; Save color attribute on stack
+    MOV BX, AX                  ; BX = 16-bit bitmask
+    POP AX                      ; AL = color attribute
+    PUSH AX                     ; Keep color on stack
+
+    XOR CH, CH                  ; CH = local row (0..3)
+TET_DN_Row:
+    XOR CL, CL                  ; CL = local col (0..3)
+TET_DN_Col:
+    SHL BX, 1
+    JNC TET_DN_Next
+
+    ; Screen col = TET_NEXT_SCR_X + CL * 2, row = TET_NEXT_SCR_Y + CH
+    MOV DL, CL
+    SHL DL, 1
+    ADD DL, TET_NEXT_SCR_X
+    MOV DH, TET_NEXT_SCR_Y
+    ADD DH, CH
+
+    POP AX                      ; AL = color attribute
+    PUSH AX
+    PUSH BX
+    MOV BL, AL                  ; BL = color attribute
+    MOV AL, ENG_CH_BLOCK
+    CALL ENG_PutChar
+    INC DL
+    CALL ENG_PutChar
+    POP BX
+
+TET_DN_Next:
+    INC CL
+    CMP CL, 4
+    JB TET_DN_Col
+
+    INC CH
+    CMP CH, 4
+    JB TET_DN_Row
+
+    POP AX                      ; Clean saved color off stack
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+TET_DrawNext ENDP
+
+; ----------------------------------------------------------------------------
+; TET_DrawHUD
+;   Updates SCORE, LINES, and LEVEL numbers inside the STATS box.
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_DrawHUD PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+
+    ; Clear previous number values (cols 52..57, rows 11..13)
+    MOV DL, 52
+    MOV DH, 11
+    MOV CL, 6
+    MOV CH, 3
+    MOV AL, ' '
+    MOV BL, ENG_COL_NORM
+    CALL ENG_FillRect
+
+    MOV AX, TET_Score
+    MOV DL, 52
+    MOV DH, 11
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    MOV AX, TET_Lines
+    MOV DL, 52
+    MOV DH, 12
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    XOR AH, AH
+    MOV AL, TET_Level
+    MOV DL, 52
+    MOV DH, 13
+    MOV BL, ENG_COL_WHITE
+    CALL ENG_PrintNum
+
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+TET_DrawHUD ENDP
+
+; ============================================================================
+; VINZ: GAME ENTRY POINT (Section 1: UI Preview Loop)
 ; ============================================================================
 
 TET_Play PROC
@@ -458,56 +858,16 @@ TET_Play PROC
     CALL TET_InitState
     CALL TET_SpawnPiece
 
-    ; 2. Draw starter arena screen
-    MOV BH, ENG_COL_NORM
-    CALL ENG_ClearScreen
-
-    MOV DL, 0
-    MOV DH, 0
-    MOV CL, 80
-    MOV CH, 25
-    MOV BL, ENG_COL_MAG
-    CALL ENG_DrawBox
-
-    MOV DL, 24
-    MOV DH, 4
-    MOV BL, ENG_COL_YEL
-    MOV SI, OFFSET TET_Title
-    CALL ENG_DrawText
-
-    MOV DL, 28
-    MOV DH, 8
-    MOV BL, ENG_COL_CYAN
-    MOV SI, OFFSET TET_Msg1
-    CALL ENG_DrawText
-
-    MOV DL, 22
-    MOV DH, 11
-    MOV BL, ENG_COL_WHITE
-    MOV SI, OFFSET TET_Msg2
-    CALL ENG_DrawText
-
-    MOV DL, 19
-    MOV DH, 13
-    MOV BL, ENG_COL_BLYEL
-    MOV SI, OFFSET TET_Msg3
-    CALL ENG_DrawText
-
-    MOV DL, 33
-    MOV DH, 17
-    MOV BL, ENG_COL_MAG
-    MOV SI, OFFSET TET_ScoreLbl
-    CALL ENG_DrawText
-
-    MOV AX, TET_Score
-    MOV DL, 40
-    MOV DH, 17
-    MOV BL, ENG_COL_WHITE
-    CALL ENG_PrintNum
+    ; 2. Draw Tetris arena, board, active piece, next preview, and HUD
+    CALL TET_DrawArena
+    CALL TET_DrawBoard
+    CALL TET_DrawPiece
+    CALL TET_DrawNext
+    CALL TET_DrawHUD
 
     CALL ENG_FlushKeys
 
-    ; 3. Non-blocking game loop (replace with piece gravity/input/line clear)
+    ; 3. Wait for ESC (controls & gravity loop added in next section branch)
 TET_Loop:
     CALL ENG_GetKey
     CMP AX, 0
@@ -515,20 +875,6 @@ TET_Loop:
 
     CMP AL, ENG_KEY_ESC
     JE TET_Done
-
-    CMP AL, ENG_KEY_SPACE
-    JNE TET_Tick
-
-    ADD TET_Score, 10
-    MOV AX, TET_Score
-    MOV DL, 40
-    MOV DH, 17
-    MOV BL, ENG_COL_WHITE
-    CALL ENG_PrintNum
-
-    MOV AX, 1200
-    MOV CX, 30
-    CALL ENG_Beep
 
 TET_Tick:
     MOV AX, 50                  ; ~20 FPS pacing
