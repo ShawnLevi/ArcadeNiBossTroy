@@ -281,6 +281,65 @@ SNK_CF_Done:
     POP AX
     RET
 SNK_CheckFood ENDP
+
+; ----------------------------------------------------------------------------
+; SNK_CheckCollision
+;   Checks if head hit a wall or the snake's own body.
+;   Output: AL = 1 if crashed, 0 if safe.
+; ----------------------------------------------------------------------------
+SNK_CheckCollision PROC
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    ; 1. Wall check (playable area: X = 1..78, Y = 2..23)
+    MOV AL, SNK_BodyX
+    CMP AL, 1
+    JB SNK_CC_Hit
+    CMP AL, 78
+    JA SNK_CC_Hit
+
+    MOV AL, SNK_BodyY
+    CMP AL, 2
+    JB SNK_CC_Hit
+    CMP AL, 23
+    JA SNK_CC_Hit
+
+    ; 2. Self-collision check (compare head against segments 1 .. SNK_Len-1)
+    MOV CX, SNK_Len
+    DEC CX
+    CMP CX, 0
+    JE SNK_CC_Safe
+    MOV SI, 1
+SNK_CC_Loop:
+    MOV AL, SNK_BodyX
+    CMP AL, SNK_BodyX[SI]
+    JNE SNK_CC_Next
+    MOV AL, SNK_BodyY
+    CMP AL, SNK_BodyY[SI]
+    JE SNK_CC_Hit
+SNK_CC_Next:
+    INC SI
+    LOOP SNK_CC_Loop
+
+SNK_CC_Safe:
+    XOR AL, AL
+    JMP SNK_CC_Done
+
+SNK_CC_Hit:
+    MOV AX, 4000                ; low crash tone
+    MOV CX, 150
+    CALL ENG_Beep
+    MOV AL, 1
+
+SNK_CC_Done:
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    RET
+SNK_CheckCollision ENDP
 ; ----------------------------------------------------------------------------
 ; SNK_Play - main Snake entry point
 ; ----------------------------------------------------------------------------
@@ -354,6 +413,9 @@ SNK_Loop:
     
 SNK_Tick:
     CALL SNK_MoveSnake
+    CALL SNK_CheckCollision
+    CMP AL, 1
+    JE SNK_Done
     CALL SNK_CheckFood
     MOV AX, SNK_Speed
     CALL ENG_Delay
