@@ -102,6 +102,74 @@ SNK_MS_Head:
 SNK_MoveSnake ENDP
 
 ; ----------------------------------------------------------------------------
+; SNK_HandleKey
+;   Updates (SNK_DirX, SNK_DirY) from AX (AH=scan code, AL=ASCII).
+;   Prevents instant 180-degree reversal.
+; ----------------------------------------------------------------------------
+SNK_HandleKey PROC
+    ; UP: scan code 48h, 'W', or 'w'
+    CMP AH, ENG_SCAN_UP
+    JE SNK_HK_Up
+    CMP AL, 'W'
+    JE SNK_HK_Up
+    CMP AL, 'w'
+    JE SNK_HK_Up
+
+    ; DOWN: scan code 50h, 'S', or 's'
+    CMP AH, ENG_SCAN_DOWN
+    JE SNK_HK_Down
+    CMP AL, 'S'
+    JE SNK_HK_Down
+    CMP AL, 's'
+    JE SNK_HK_Down
+
+    ; LEFT: scan code 4Bh, 'A', or 'a'
+    CMP AH, ENG_SCAN_LEFT
+    JE SNK_HK_Left
+    CMP AL, 'A'
+    JE SNK_HK_Left
+    CMP AL, 'a'
+    JE SNK_HK_Left
+
+    ; RIGHT: scan code 4Dh, 'D', or 'd'
+    CMP AH, ENG_SCAN_RGHT
+    JE SNK_HK_Right
+    CMP AL, 'D'
+    JE SNK_HK_Right
+    CMP AL, 'd'
+    JE SNK_HK_Right
+    RET
+
+SNK_HK_Up:
+    CMP SNK_DirY, 1
+    JE SNK_HK_Done
+    MOV SNK_DirX, 0
+    MOV SNK_DirY, -1
+    RET
+
+SNK_HK_Down:
+    CMP SNK_DirY, -1
+    JE SNK_HK_Done
+    MOV SNK_DirX, 0
+    MOV SNK_DirY, 1
+    RET
+
+SNK_HK_Left:
+    CMP SNK_DirX, 1
+    JE SNK_HK_Done
+    MOV SNK_DirX, -1
+    MOV SNK_DirY, 0
+    RET
+
+SNK_HK_Right:
+    CMP SNK_DirX, -1
+    JE SNK_HK_Done
+    MOV SNK_DirX, 1
+    MOV SNK_DirY, 0
+SNK_HK_Done:
+    RET
+SNK_HandleKey ENDP
+; ----------------------------------------------------------------------------
 ; SNK_Play - main Snake entry point
 ; ----------------------------------------------------------------------------
 SNK_Play PROC
@@ -169,7 +237,8 @@ SNK_Loop:
 
     CMP AL, ENG_KEY_ESC
     JE SNK_Done
-
+    CALL SNK_HandleKey
+    
 SNK_Tick:
     CALL SNK_MoveSnake
     MOV AX, SNK_Speed
