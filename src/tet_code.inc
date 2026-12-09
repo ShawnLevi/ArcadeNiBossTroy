@@ -182,6 +182,208 @@ TET_CP_Done:
     RET
 TET_CanPlace ENDP
 
+; ----------------------------------------------------------------------------
+; TET_LockPiece
+;   Stamps the active piece (TET_CurType, TET_CurRot, TET_CurX, TET_CurY)
+;   into TET_Board with value (TET_CurType + 1) in [1..7].
+;   Safely ignores any cell outside [0..9] x [0..19] to prevent corruption.
+;   Preserves: ALL registers
+; ----------------------------------------------------------------------------
+TET_LockPiece PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    ; Load active piece 16-bit bitmask into BX
+    MOV AL, TET_CurType
+    MOV AH, TET_CurRot
+    CALL TET_GetMask
+    MOV BX, AX
+
+    MOV DL, TET_CurX            ; DL = signed piece X
+    MOV DH, TET_CurY            ; DH = signed piece Y
+
+    XOR CH, CH                  ; CH = local row r (0..3)
+TET_LP_RowLoop:
+    XOR CL, CL                  ; CL = local col c (0..3)
+TET_LP_ColLoop:
+    SHL BX, 1                   ; Shift MSB into Carry Flag
+    JNC TET_LP_NextCol          ; Bit = 0 -> skip
+
+    ; Compute board col = DL + CL and check 0 <= col < 10
+    MOV AL, DL
+    ADD AL, CL
+    CMP AL, 0
+    JL TET_LP_NextCol
+    CMP AL, TET_BOARD_W
+    JGE TET_LP_NextCol
+
+    ; Compute board row = DH + CH and check 0 <= row < 20
+    MOV AH, DH
+    ADD AH, CH
+    CMP AH, 0
+    JL TET_LP_NextCol
+    CMP AH, TET_BOARD_H
+    JGE TET_LP_NextCol
+
+    ; Compute SI = OFFSET TET_Board + row * 10 + col
+    MOV DI, AX
+    AND DI, 00FFh               ; DI = col (0..9)
+    MOV AL, AH
+    XOR AH, AH                  ; AX = row (0..19)
+    SHL AX, 1                   ; AX = row * 2
+    MOV SI, AX                  ; SI = row * 2
+    SHL AX, 1                   ; AX = row * 4
+    SHL AX, 1                   ; AX = row * 8
+    ADD SI, AX                  ; SI = row * 10
+    ADD SI, DI                  ; SI = row * 10 + col (0..199)
+    ADD SI, OFFSET TET_Board
+
+    ; Store piece ID = TET_CurType + 1 (1..7)
+    MOV AL, TET_CurType
+    INC AL
+    MOV BYTE PTR [SI], AL
+
+TET_LP_NextCol:
+    INC CL
+    CMP CL, 4
+    JB TET_LP_ColLoop
+
+    INC CH
+    CMP CH, 4
+    JB TET_LP_RowLoop
+
+    POP DI
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+TET_LockPiece ENDP
+
+; ----------------------------------------------------------------------------
+; TET_ClearLines
+;   Scans TET_Board top-to-bottom (rows 0..19) for completed 10-cell rows.
+;   For each full row, shifts all rows above it down by 1 row and clears
+;   row 0 to zeros. Updates TET_Lines, TET_Score (via TET_LineScores),
+;   TET_Level (1..9), and TET_GravDelay (10..2).
+;   Output: AX = number of lines cleared in this call (0..4)
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_ClearLines PROC
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    XOR BX, BX                  ; BH = current row (0..19), BL = cleared count
+    XOR DX, DX                  ; DX = row byte offset (row * 10)
+
+TET_CL_RowLoop:
+    ; Check if all 10 cells in row BH are non-zero
+    MOV SI, OFFSET TET_Board
+    ADD SI, DX
+    MOV CX, TET_BOARD_W
+TET_CL_CheckCol:
+    CMP BYTE PTR [SI], 0
+    JE TET_CL_NextRow           ; Empty cell found -> row not full
+    INC SI
+    LOOP TET_CL_CheckCol
+
+    ; Full row found!
+    INC BL
+
+    ; Shift rows 0..(BH-1) down by 10 bytes (copy backwards to avoid overlap)
+    CMP DX, 0
+    JE TET_CL_ZeroTop
+
+    MOV CX, DX                  ; Bytes to copy = row * 10
+    MOV SI, OFFSET TET_Board
+    ADD SI, DX
+    DEC SI                      ; SI = &TET_Board[rowOff - 1]
+    MOV DI, SI
+    ADD DI, TET_BOARD_W         ; DI = &TET_Board[rowOff + 9]
+TET_CL_ShiftLoop:
+    MOV AL, BYTE PTR [SI]
+    MOV BYTE PTR [DI], AL
+    DEC SI
+    DEC DI
+    LOOP TET_CL_ShiftLoop
+
+TET_CL_ZeroTop:
+    ; Zero out top row (TET_Board[0..9])
+    MOV DI, OFFSET TET_Board
+    MOV CX, TET_BOARD_W
+TET_CL_ZeroLoop:
+    MOV BYTE PTR [DI], 0
+    INC DI
+    LOOP TET_CL_ZeroLoop
+
+TET_CL_NextRow:
+    ADD DX, TET_BOARD_W         ; Advance row offset by 10
+    INC BH
+    CMP BH, TET_BOARD_H
+    JB TET_CL_RowLoop
+
+    ; Move cleared count into DX for scoring & return value
+    XOR DH, DH
+    MOV DL, BL
+    CMP DX, 0
+    JE TET_CL_Return
+
+    ; Update total cleared lines
+    ADD TET_Lines, DX
+
+    ; Add classic score bonus from TET_LineScores[min(DX, 4)]
+    MOV SI, DX
+    CMP SI, 4
+    JBE TET_CL_IdxOk
+    MOV SI, 4
+TET_CL_IdxOk:
+    SHL SI, 1                   ; Word offset (0, 2, 4, 6, 8)
+    MOV BX, OFFSET TET_LineScores
+    MOV AX, [BX+SI]
+    ADD TET_Score, AX
+
+    ; Update level = min(9, (TET_Lines / 10) + 1) and gravity delay
+    PUSH DX                     ; Preserve cleared count across DIV
+    MOV AX, TET_Lines
+    XOR DX, DX
+    MOV BX, 10
+    DIV BX                      ; AX = TET_Lines / 10
+    INC AX                      ; Level starts at 1
+    CMP AX, 9
+    JBE TET_CL_LvlOk
+    MOV AX, 9
+TET_CL_LvlOk:
+    MOV TET_Level, AL
+
+    ; GravDelay = max(2, 11 - Level)
+    MOV BL, 11
+    SUB BL, AL
+    CMP BL, 2
+    JAE TET_CL_DelOk
+    MOV BL, 2
+TET_CL_DelOk:
+    MOV TET_GravDelay, BL
+    POP DX                      ; Restore cleared count
+
+TET_CL_Return:
+    MOV AX, DX                  ; Return cleared lines count in AX
+
+    POP DI
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    RET
+TET_ClearLines ENDP
+
 ; ============================================================================
 ; VINZ: UI / CONTROLS & GAME ENTRY POINT (Starter Stub - Core Hooked In)
 ; ============================================================================
