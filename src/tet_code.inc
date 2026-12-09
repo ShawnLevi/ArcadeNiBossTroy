@@ -384,8 +384,68 @@ TET_CL_Return:
     RET
 TET_ClearLines ENDP
 
+; ----------------------------------------------------------------------------
+; TET_SpawnPiece
+;   Spawns the next tetromino at the top-center of the 10x20 board:
+;     1. Moves TET_NextType -> TET_CurType
+;     2. Rolls a fresh TET_NextType in 0..6 via ENG_RandRange
+;     3. Resets TET_CurRot = 0, TET_CurX = TET_SPAWN_X (3),
+;        TET_CurY = TET_SPAWN_Y (0), TET_GravTick = 0
+;     4. Calls TET_CanPlace to detect top-out (Game Over)
+;   Output: AX = 1 if piece spawned cleanly (TET_GameOver = 0)
+;           AX = 0 if spawn position is blocked (TET_GameOver = 1)
+;   Preserves: all registers except AX
+; ----------------------------------------------------------------------------
+TET_SpawnPiece PROC
+    PUSH DX
+
+    ; Promote queued piece to active piece
+    MOV AL, TET_NextType
+    MOV TET_CurType, AL
+
+    ; Roll next preview piece (0..6)
+    MOV AX, TET_NUM_PIECES
+    CALL ENG_RandRange
+    MOV TET_NextType, AL
+
+    ; Reset active piece transform & gravity tick
+    MOV TET_CurRot, 0
+    MOV TET_CurX, TET_SPAWN_X
+    MOV TET_CurY, TET_SPAWN_Y
+    MOV TET_GravTick, 0
+
+    ; Check whether spawn location is free (top-out / Game Over check)
+    MOV AL, TET_CurType
+    MOV AH, TET_CurRot
+    MOV DL, TET_CurX
+    MOV DH, TET_CurY
+    CALL TET_CanPlace           ; AX = 1 if free, 0 if blocked
+
+    CMP AX, 0
+    JE TET_SP_TopOut
+    MOV TET_GameOver, 0
+    JMP TET_SP_Done
+
+TET_SP_TopOut:
+    MOV TET_GameOver, 1
+
+TET_SP_Done:
+    POP DX
+    RET
+TET_SpawnPiece ENDP
+
 ; ============================================================================
-; VINZ: UI / CONTROLS & GAME ENTRY POINT (Starter Stub - Core Hooked In)
+; VINZ: UI / CONTROLS & GAME ENTRY POINT (Starter Stub - Core Ready)
+; ============================================================================
+; Core Logic API ready for Vinz's arena/HUD/controls loop:
+;   1. Start of TET_Play: CALL TET_InitState  ->  CALL TET_SpawnPiece
+;   2. Move / Rotate:     load AL=TET_CurType, AH=newRot, DL=newX, DH=newY
+;                         CALL TET_CanPlace  (AX=1 -> apply new pos/rot)
+;   3. On landing:        CALL TET_LockPiece -> CALL TET_ClearLines (AX=0..4)
+;                         -> CALL TET_SpawnPiece (AX=0 -> Game Over, exit!)
+;   4. Rendering helper:  load AL=type, AH=rot -> CALL TET_GetMask (AX=mask)
+;                         piece color = TET_Colors[type]; board cell 1..7 ->
+;                         color = TET_Colors[cell - 1]
 ; ============================================================================
 
 TET_Play PROC
@@ -394,8 +454,9 @@ TET_Play PROC
     PUSH DX
     PUSH SI
 
-    ; 1. Reset all TET_* game state and 10x20 board on every call
+    ; 1. Reset all TET_* game state, clear 10x20 board, and spawn first piece
     CALL TET_InitState
+    CALL TET_SpawnPiece
 
     ; 2. Draw starter arena screen
     MOV BH, ENG_COL_NORM
